@@ -15,6 +15,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import database
 
+from app.core.cache import SinCacheMiddleware
 from app.core.errors import AppError, app_error_handler
 from app.core.settings import get_settings
 from app.modules.config.router import router as config_router
@@ -22,7 +23,7 @@ from app.modules.files.router import router as files_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.loans.router import router as loans_router
 from app.modules.notifications.router import router as notifications_router
-from app.modules.notifications.portada import router as portada_router  # MOMENTÁNEO (SPEC-10 M-02)
+from app.modules.notifications.portada import router as portada_router
 from app.modules.spaces.router import router as spaces_router
 from app.modules.users.router import auth_router, users_router
 
@@ -55,6 +56,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Ninguna respuesta de la API se guarda en caché (SPEC-12 RN-90): una pestaña duplicada
+# podía recibir el `/auth/me` de otro usuario.
+app.add_middleware(SinCacheMiddleware)
 
 # IP real del usuario detrás de nginx (SPEC-11 §6.9.2, RN-54): sólo se cree a
 # X-Forwarded-For si el pedido llega desde un proxy de FORWARDED_ALLOW_IPS. Va en la
@@ -106,7 +111,7 @@ app.include_router(
     tags=["Préstamos y Solicitudes"],
 )
 
-# MOMENTÁNEO (SPEC-10 M-02): antes que `notifications_router`, para que
+# Portada de los comunicados (SPEC-06 §15): antes que `notifications_router`, para que
 # `/comunicados/portadas` no lo tome `/comunicados/{comunicado_id}`.
 app.include_router(
     portada_router,
