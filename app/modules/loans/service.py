@@ -51,6 +51,9 @@ from app.modules.loans.schemas import (
     ReglasResponse,
     SolicitanteResumen,
 )
+from app.modules.notifications.enums import TipoNotificacion
+from app.modules.notifications.schemas import ReferenciaNotificacion
+from app.modules.notifications.service import crear_notificacion
 from app.modules.users.models import Usuario
 from app.modules.users.service import DatosPublicosUsuario, datos_publicos_por_ids
 
@@ -272,6 +275,67 @@ def _resolver(
     return historial
 
 
+# ── Notificaciones al solicitante (SPEC-05 §10.3, plan §8.5.8; C-N01 de SPEC-06) ──
+
+
+def _fecha_aviso(instante: datetime) -> str:
+    """``"12/11 10:00"`` en la hora del laboratorio, como pide SPEC-06 §6.2."""
+    return _a_hora_lab(instante).strftime("%d/%m %H:%M")
+
+
+async def _notificar(
+    db: AsyncSession, orden: OrdenPedido, tipo: TipoNotificacion, **datos: str
+) -> None:
+    """Avisa al solicitante dentro de la transacción de quien llama (sin ``commit``).
+
+    Si la transacción se deshace, el aviso también. La plantilla del tipo arma el texto:
+    acá sólo van el número de orden y los datos que pide (RN-N7 de SPEC-06).
+    """
+    await crear_notificacion(
+        db,
+        orden.solicitante_id,
+        tipo,
+        {"numero_orden": str(orden.id), **datos},
+        referencia=ReferenciaNotificacion(modulo="loans", id=orden.id),
+    )
+
+
+async def _notificar_resolucion(
+    db: AsyncSession, orden: OrdenPedido, payload: OrdenPedidoEstadoUpdate, es_dueño: bool
+) -> None:
+    """Aviso de aprobar, rechazar o cancelar, según el estado en que quedó la orden.
+
+    - Aprobada: ``ORDEN_APROBADA`` con el retiro o, si se ajustó el horario (PRE-18),
+      ``ORDEN_HORARIO_AJUSTADO`` (crítica) con el retiro y la devolución nuevos. Uno solo.
+    - Rechazada: ``ORDEN_RECHAZADA`` con el motivo.
+    - Cancelada por el administrador: ``ORDEN_CANCELADA`` con el motivo. Si cancela el
+      propio solicitante, no se le avisa de lo que acaba de hacer.
+    """
+    if orden.estado is EstadoOrdenEnum.APROBADA:
+        retiro = min(d.retiro_pactado for d in orden.detalles)
+        if payload.nuevo_retiro is not None and payload.nueva_devolucion is not None:
+            devolucion = max(d.devolucion_pactada for d in orden.detalles)
+            await _notificar(
+                db,
+                orden,
+                TipoNotificacion.ORDEN_HORARIO_AJUSTADO,
+                retiro=_fecha_aviso(retiro),
+                devolucion=_fecha_aviso(devolucion),
+            )
+        else:
+            await _notificar(
+                db, orden, TipoNotificacion.ORDEN_APROBADA, retiro=_fecha_aviso(retiro)
+            )
+    elif orden.estado is EstadoOrdenEnum.RECHAZADA:
+        await _notificar(
+            db, orden, TipoNotificacion.ORDEN_RECHAZADA, motivo=orden.motivo_resolucion or ""
+        )
+    elif orden.estado is EstadoOrdenEnum.CANCELADA and not es_dueño:
+        await _notificar(
+            db, orden, TipoNotificacion.ORDEN_CANCELADA, motivo=orden.motivo_resolucion or ""
+        )
+
+
 _SQLSTATE_EXCLUSION = "23P01"
 
 # Líneas cuyo equipo ya salió del laboratorio (RN-L16, spec v1.0.3).
@@ -487,8 +551,10 @@ async def cambiar_estado_orden(
                 lineas_desde=(EstadoDetalleEnum.RESERVADO,),
             )
 
-        # 5. Aplicar en una sola transacción: todo o nada (RN-L13).
+        # 5. Aplicar en una sola transacción, con el aviso al solicitante: todo o nada
+        # (RN-L13). Si la base rechaza el solapamiento, el aviso tampoco queda.
         db.add(historial)
+        await _notificar_resolucion(db, orden, payload, es_dueño)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -580,7 +646,8 @@ async def cambiar_estado_detalle(
       quedan líneas vigentes (RN-L30).
 
     ``fin_ocupacion`` no cambia (D-L16). Entregar y devolver no cambian el estado de la
-    orden ni agregan historial: la fecha queda en la línea.
+    orden ni agregan historial: la fecha queda en la línea. Sólo la cancelación forzada
+    avisa al solicitante (``ORDEN_CANCELACION_FORZADA``, crítica; SPEC-05 §10.3).
     """
     pedido = payload.estado
     try:
@@ -616,6 +683,9 @@ async def cambiar_estado_detalle(
             historial = _cerrar_si_no_quedan_lineas(orden, actor, motivo)
             if historial is not None:
                 db.add(historial)
+            await _notificar(
+                db, orden, TipoNotificacion.ORDEN_CANCELACION_FORZADA, motivo=motivo
+            )
 
         await db.commit()
     except Exception:
