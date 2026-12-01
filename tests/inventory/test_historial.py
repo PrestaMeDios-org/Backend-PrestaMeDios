@@ -72,9 +72,14 @@ async def test_admin_local_ve_el_historial_ordenado(  # INV-34
             "nombre": "Ana",
             "apellido": "Pérez",
         }
-        # Hasta la migración 0012 de `loans` (Fase 3 de SPEC-05).
-        assert fila["entregado_en"] is None
-        assert fila["devuelto_en"] is None
+        # Con la migración 0022 de `loans` (Fase 3 de SPEC-05), la línea devuelta trae
+        # las fechas reales; `crear_linea` usa las pactadas. Las demás, ``null``.
+        if fila["estado"] == "devuelto":
+            assert fila["entregado_en"] == fila["retiro_pactado"]
+            assert fila["devuelto_en"] == fila["devolucion_pactada"]
+        else:
+            assert fila["entregado_en"] is None
+            assert fila["devuelto_en"] is None
         assert fila["observacion_devolucion"] is None
 
 
