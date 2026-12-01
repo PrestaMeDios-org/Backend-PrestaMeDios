@@ -262,8 +262,9 @@ class MovimientoUnidadResponse(BaseModel):
     """Una línea de préstamo que usó (o tiene reservada) la unidad (PRE-12).
 
     Espejo de ``loans.service.MovimientoUnidad``. ``entregado_en``, ``devuelto_en`` y
-    ``observacion_devolucion`` valen ``null`` hasta que `loans` sume la migración
-    ``0012`` (Fase 3 de SPEC-05).
+    ``observacion_devolucion`` los registra el mostrador de `loans` (migración
+    ``0022``, Fase 3 de SPEC-05); valen ``null`` mientras la línea no se entregó o
+    no se devolvió.
     """
 
     model_config = ConfigDict(from_attributes=True)
