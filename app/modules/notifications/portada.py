@@ -1,4 +1,4 @@
-"""Portada elegible de los comunicados (NOV-02, SPEC-06 §15, ADR-028).
+"""Portada elegible de los comunicados (NOV-02, SPEC-06 §15, ADR-029).
 
 Quien puede editar un comunicado elige uno de cuatro temas de color o sube una foto;
 sin portada, el frontend asigna el color automáticamente. Nació como MOMENTÁNEA en
