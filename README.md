@@ -42,7 +42,7 @@ Las invariantes críticas se garantizan en PostgreSQL: unicidad, `CHECK`, claves
 | `inventory` | `/api/v1/inventory` | PRE-01, PRE-02, PRE-12, PRE-14, PRE-19 | Implementado |
 | `spaces` | `/api/v1/spaces` | RES-01…RES-05, GLO-02, GLO-04 | Implementado |
 | `loans` | `/api/v1/loans` | PRE-03…PRE-11, PRE-13, PRE-15…PRE-18, PRE-20 | SPEC-05 Fases 1 a 3: reglas con el horario de la sede, solicitud con aval, "mis órdenes", bandeja (con `situacion` para el mostrador), aprobar con unidades, rechazar, cancelar, y en el mostrador entregar, recibir la devolución (con pase a mantenimiento si vuelve dañada) y cancelación forzada por línea (`PATCH /ordenes/{id}/detalles/{detalle_id}/estado`). La renovación responde `501`; faltan el no retiro, el calendario maestro y el panel docente |
-| `notifications` | `/api/v1/notifications` | NOV-01, NOV-02, NOV-04 (NOV-03 diferido) | Comunicados con portada elegible (SPEC-06 Fase A y §15) y notificaciones personales con la campanita (Fase B). Falta la Fase C: correo y avisos de vencimiento |
+| `notifications` | `/api/v1/notifications` | NOV-01…NOV-04 | Comunicados con portada elegible (SPEC-06 Fase A y §15), notificaciones personales con la campanita (Fase B) y correo de los avisos con alertas de vencimiento (Fase C; usa `users.emails_por_ids` y `loans.lineas_entregadas_hasta`, pedidas en C-N08 y C-N09) |
 | `assistant` | — | IA-01…IA-03 | Pendiente |
 
 **Roles:** `SUPERADMIN` (ambas sedes) · `ADMIN_LOCAL` (una sede) · `DOCENTE` · `ESTUDIANTE`. Los usuarios sólo operan sobre los recursos de su sede, excepto el Superadministrador.
@@ -66,6 +66,8 @@ await crear_notificacion(
     referencia=ReferenciaNotificacion(modulo="loans", id=orden.id),
 )
 ```
+
+**Correo de los avisos (SPEC-06 Fase C).** Con `por_correo=True` la notificación queda con el correo pendiente; lo envía después `enviar-correos`, nunca dentro de la transacción. Con `unica=True` (exige `referencia`) no se repite un aviso del mismo usuario, tipo y referencia. Tipos de la Fase C: `PRESTAMO_POR_VENCER`, `LLAMADO_ATENCION`, `SANCION_FALTA`, `SANCION_SUSPENSION`, `DELEGACION_INICIADA` y `DELEGACION_FINALIZADA` (claves en `app/modules/notifications/plantillas.py`).
 
 **API pública de `inventory` para otros módulos** (`app/modules/inventory/service.py`, SPEC-04 §6). Ninguna función hace `commit`: la transacción es de quien llama. `unidades_asignables` y `unidad_es_asignable` (unidades `disponible` de la sede, de un ítem activo); `marcar_unidad_prestada`, `liberar_unidad` y `marcar_unidad_mantenimiento` (entrega, devolución y devolución con daño; se pueden encadenar en una transacción); `bloquear_unidad` (`SELECT … FOR UPDATE`; quien llama sólo lee la unidad, y bloquea varias en orden ascendente de id), y `datos_equipamiento_por_ids` (plazo, alta gama y nombre por lote). `inventory/service.py` no importa `loans`: sólo `inventory/disponibilidad.py` usa `loans.ocupacion_de_unidades`.
 
@@ -293,6 +295,7 @@ alembic current               # revisión actual
 - Archivos en `alembic/versions/` con el formato `000N_<descripcion>.py`, escritos a mano y **siempre reversibles** (`upgrade` + `downgrade`).
 - Cada módulo nuevo registra sus modelos en `alembic/env.py`.
 - **Mantenimiento de archivos:** `python -m app.modules.files.cli limpiar-huerfanos [--horas N]` borra los archivos sin vincular más viejos que `ARCHIVO_HUERFANO_HORAS`. Es idempotente; conviene programarlo una vez por día en el despliegue.
+- **Correo de las notificaciones:** `python -m app.modules.notifications.cli enviar-correos [--lote 50]` envía los pendientes, críticos primero; al llegar a `EMAIL_LIMITE_DIARIO` deja el resto para la corrida siguiente y reintenta hasta 3 veces los que fallan. `python -m app.modules.notifications.cli avisar-vencimientos` avisa los préstamos por vencer (según `notificacion.aviso_vencimiento_horas`) y los demorados, una vez por orden. Los dos corren desde `deploy/crontab` y terminan con código 2 si falta una función pública de `users` o `loans` (SPEC-06 §6.4.5).
 - Requiere la extensión `btree_gist` (la crea la migración `0001`; el usuario necesita permiso para crear extensiones o un administrador debe crearla antes).
 
 ---
