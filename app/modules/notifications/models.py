@@ -15,6 +15,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     false,
@@ -92,6 +93,11 @@ class Notificacion(Base):
         CheckConstraint(
             "(referencia_modulo IS NULL) = (referencia_id IS NULL)", name="referencia_completa"
         ),
+        # Fase C (SPEC-06 §6.4.3, §7): no puede estar pendiente y enviado a la vez.
+        CheckConstraint(
+            "NOT (correo_pendiente AND correo_enviado_en IS NOT NULL)", name="correo_coherente"
+        ),
+        CheckConstraint("correo_intentos >= 0", name="correo_intentos_no_negativos"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
@@ -106,6 +112,11 @@ class Notificacion(Base):
     referencia_id: Mapped[int | None] = mapped_column(BigInteger)
     creada_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     leida_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Bandeja de salida del correo (Fase C, RN-N15…RN-N19, migración 0025).
+    correo_pendiente: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    correo_enviado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    correo_error: Mapped[str | None] = mapped_column(String(300))
+    correo_intentos: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
 
 
 Index(
@@ -117,4 +128,10 @@ Index(
     "ix_notificaciones_no_leidas",
     Notificacion.usuario_id,
     postgresql_where=Notificacion.leida_en.is_(None),
+)
+Index(
+    "ix_notificaciones_correo_pendiente",
+    Notificacion.severidad,
+    Notificacion.creada_en,
+    postgresql_where=text("correo_pendiente"),
 )
