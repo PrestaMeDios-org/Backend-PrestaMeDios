@@ -21,7 +21,7 @@ class Severidad(StrEnum):
 
 
 class TipoNotificacion(StrEnum):
-    """Tipos de notificación de la Fase B (SPEC-06 §6.2).
+    """Tipos de notificación (SPEC-06 §6.2 y, desde la Fase C, §6.4.1).
 
     Se persisten como ``varchar(50)`` (D-N05): agregar un tipo es agregar un
     valor acá y su plantilla, sin migración.
@@ -39,3 +39,10 @@ class TipoNotificacion(StrEnum):
     RESERVA_APROBADA = "RESERVA_APROBADA"
     RESERVA_RECHAZADA = "RESERVA_RECHAZADA"
     RESERVA_CANCELACION_FORZADA = "RESERVA_CANCELACION_FORZADA"
+    # Fase C (SPEC-06 §6.4.1): vencimientos (NOV-03) y sanciones (SPEC-13 §5.6, CS-01)
+    PRESTAMO_POR_VENCER = "PRESTAMO_POR_VENCER"
+    LLAMADO_ATENCION = "LLAMADO_ATENCION"
+    SANCION_FALTA = "SANCION_FALTA"
+    SANCION_SUSPENSION = "SANCION_SUSPENSION"
+    DELEGACION_INICIADA = "DELEGACION_INICIADA"
+    DELEGACION_FINALIZADA = "DELEGACION_FINALIZADA"
