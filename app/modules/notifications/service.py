@@ -350,6 +350,14 @@ def notificacion_a_respuesta(n: Notificacion) -> NotificacionResponse:
         referencia=referencia,
         creada_en=_local(n.creada_en),
         leida_en=_local(n.leida_en),
+        # Fase C (§6.4.6): pedido por correo si está pendiente, salió o se intentó.
+        por_correo=(
+            n.correo_pendiente
+            or n.correo_enviado_en is not None
+            or n.correo_intentos > 0
+            or n.correo_error is not None
+        ),
+        correo_enviado=n.correo_enviado_en is not None,
     )
 
 
