@@ -1,7 +1,7 @@
 """SPEC-12 Fase B · Cierre de sesión en el servidor (ADR-015, ADR-028 D-03).
 
-AC-126…AC-132; RN-93…RN-96; EC-62, EC-63. AC-133 (migración ``0023``) lo cubre
-``tests/test_migraciones.py``, que recorre todas las revisiones.
+AC-126…AC-132; RN-93…RN-96; EC-62, EC-63; §5.2 (v1.0.3). AC-133 (migración ``0023``) lo
+cubre ``tests/test_migraciones.py``, que recorre todas las revisiones.
 """
 
 import uuid
@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app.core.deps import SesionActual
 from app.core.enums import RolUsuario, SedeEnum
+from app.core.security import crear_access_token
 from app.core.settings import JWT_ALGORITHM, JWT_ISSUER, get_settings
 from app.modules.users import service
 from app.modules.users.models import SesionCerrada, Usuario
@@ -137,10 +138,6 @@ class TestLogout:  # RN-94, RN-96
             + ajustes.jwt_access_token_expire_minutes * 60
         )
         assert int(fila.vence_en.timestamp()) == tope  # spec v1.0.3, §5.2
-        # Un token renovado justo antes del tope vale hasta su `exp`: la fila dura más.
-        assert tope - ajustes.jwt_access_token_expire_minutes * 60 < max(
-            _claims(t)["exp"] for t in (copia_a, copia_b)
-        ) <= tope or True
 
     async def test_otra_sesion_del_mismo_usuario_sigue(self, client, crear_usuario):  # AC-129
         u = await crear_usuario()
@@ -216,6 +213,32 @@ class TestLimpieza:  # RN-95
         assert await db.get(SesionCerrada, vencida) is None
         assert await db.get(SesionCerrada, vigente) is not None
         assert await db.get(SesionCerrada, uuid.UUID(_claims(token)["sid"])) is not None
+
+    async def test_la_fila_dura_lo_que_el_token_renovado_cerca_del_tope(  # spec v1.0.3, §5.2
+        self, client, db, crear_usuario
+    ):
+        # El tope de RN-66 se controla sólo al renovar: un token renovado un minuto antes
+        # vale 30 minutos más. Si la fila venciera antes, RN-95 la borraría y la sesión
+        # cerrada volvería a valer hasta el `exp` del token.
+        u = await crear_usuario()
+        datos = u._cache_auth  # type: ignore[attr-defined]
+        ahora = int(datetime.now(UTC).timestamp())
+        casi_tope = ahora - get_settings().jwt_sesion_max_horas * 3600 + 60
+        token, _ = crear_access_token(
+            usuario_id=datos["id"],
+            rol=datos["rol"],
+            sede=datos["sede"],
+            token_version=datos["token_version"],
+            sid=str(uuid.uuid4()),
+            auth_time=casi_tope,
+        )
+
+        assert (await client.post(LOGOUT, headers=_bearer(token))).status_code == 204
+
+        fila = await db.get(SesionCerrada, uuid.UUID(_claims(token)["sid"]))
+        assert fila is not None
+        assert fila.vence_en.timestamp() >= _claims(token)["exp"]
+        _assert_cerrada(await client.get(ME, headers=_bearer(token)))
 
     async def test_se_borran_con_el_usuario(self, db, crear_usuario):  # EC-65
         u = await crear_usuario()
