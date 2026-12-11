@@ -77,6 +77,35 @@ PLANTILLAS: dict[TipoNotificacion, Plantilla] = {
         "El laboratorio canceló tu reserva de $espacio para el $fecha ($horario). "
         "Motivo: $motivo.",
     ),
+    # Fase C (SPEC-06 §6.4.1). Vencimientos: los genera `notifications` (§6.4.4).
+    T.PRESTAMO_POR_VENCER: _p(
+        N, "numero_orden devolucion", "Préstamo por vencer",
+        "El préstamo de la solicitud N° $numero_orden vence el $devolucion. "
+        "Recordá devolverlo a tiempo en el laboratorio.",
+    ),
+    # Sanciones y delegación: los emite `users` (SPEC-13 §5.6, CS-01).
+    T.LLAMADO_ATENCION: _p(
+        N, "motivo pendientes llamados_por_falta", "Llamado de atención",
+        "Recibiste un llamado de atención. Motivo: $motivo. Llevás $pendientes de "
+        "$llamados_por_falta llamados antes de que se registre una falta.",
+    ),
+    T.SANCION_FALTA: _p(
+        CRITICA, "faltas_vigentes faltas_para_suspension", "Se registró una falta",
+        "Se registró una falta en tu cuenta. Faltas vigentes: $faltas_vigentes "
+        "de $faltas_para_suspension que llevan a una suspensión.",
+    ),
+    T.SANCION_SUSPENSION: _p(
+        CRITICA, "motivo hasta", "Cuenta suspendida",
+        "Tu cuenta quedó suspendida hasta el $hasta. Motivo: $motivo.",
+    ),
+    T.DELEGACION_INICIADA: _p(
+        N, "vence_en", "Delegación de Superadministrador",
+        "Se te delegó el rol de Superadministrador hasta el $vence_en.",
+    ),
+    T.DELEGACION_FINALIZADA: _p(
+        N, "vence_en", "Fin de la delegación",
+        "Terminó la delegación del rol de Superadministrador (vencía el $vence_en).",
+    ),
 }
 
 

@@ -148,6 +148,10 @@ class NotificacionResponse(BaseModel):
     referencia: ReferenciaNotificacion | None = Field(..., description="null si no hay recurso.")
     creada_en: datetime = Field(..., examples=["2026-11-27T10:00:00-03:00"])
     leida_en: datetime | None = Field(..., examples=[None])
+    por_correo: bool = Field(
+        False, description="El aviso se pidió también por correo (Fase C, §6.4.6).", examples=[True]
+    )
+    correo_enviado: bool = Field(False, description="El correo ya salió.", examples=[True])
 
 
 class NotificacionesPage(BaseModel):

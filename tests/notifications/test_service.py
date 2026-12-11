@@ -77,3 +77,62 @@ async def test_se_notifica_a_una_cuenta_suspendida(client, db, crear_usuario):  
     )
     await db.commit()
     assert await _cantidad(db) == 1
+
+
+# ── Fase C: por_correo y unica (SPEC-06 §6.4.2) ──────────────────────────────
+
+
+async def test_por_correo_queda_pendiente_sin_enviar(db, crear_usuario, correos):  # NTF-28
+    u = await crear_usuario(RolUsuario.ESTUDIANTE)
+    n = await crear_notificacion(
+        db, u._cache_auth["id"], T.SANCION_SUSPENSION, datos_de_ejemplo(T.SANCION_SUSPENSION),
+        por_correo=True,
+    )
+    assert n.correo_pendiente is True and n.correo_enviado_en is None
+    assert correos == []  # nada sale dentro de la transacción (RN-N15)
+    await db.rollback()
+    assert await _cantidad(db) == 0
+
+
+async def test_sin_por_correo_no_queda_pendiente(db, crear_usuario):  # NTF-28
+    u = await crear_usuario(RolUsuario.ESTUDIANTE)
+    n = await crear_notificacion(db, u._cache_auth["id"], T.ORDEN_APROBADA, datos_de_ejemplo(T.ORDEN_APROBADA))
+    assert n.correo_pendiente is False
+    await db.rollback()
+
+
+async def test_varios_destinatarios_por_correo(db, crear_usuario):  # NTF-28
+    a = (await crear_usuario(RolUsuario.ESTUDIANTE))._cache_auth["id"]
+    b = (await crear_usuario(RolUsuario.DOCENTE))._cache_auth["id"]
+    creadas = await crear_notificaciones(
+        db, [a, b], T.RESERVA_RECHAZADA, datos_de_ejemplo(T.RESERVA_RECHAZADA), por_correo=True
+    )
+    assert all(n.correo_pendiente for n in creadas)
+    await db.rollback()
+
+
+async def test_unica_no_duplica(db, crear_usuario):  # NTF-29 (RN-N16)
+    uid = (await crear_usuario(RolUsuario.ESTUDIANTE))._cache_auth["id"]
+    ref = ReferenciaNotificacion(modulo="loans", id=7)
+    datos = datos_de_ejemplo(T.PRESTAMO_POR_VENCER)
+    primera = await crear_notificacion(db, uid, T.PRESTAMO_POR_VENCER, datos, referencia=ref, unica=True)
+    await db.commit()
+    segunda = await crear_notificacion(db, uid, T.PRESTAMO_POR_VENCER, datos, referencia=ref, unica=True)
+    assert primera is not None and segunda is None
+    # otro tipo u otra referencia sí se crean
+    otra = await crear_notificacion(
+        db, uid, T.PRESTAMO_POR_VENCER, datos, referencia=ReferenciaNotificacion(modulo="loans", id=8), unica=True
+    )
+    distinto = await crear_notificacion(
+        db, uid, T.PRESTAMO_DEMORADO, datos_de_ejemplo(T.PRESTAMO_DEMORADO), referencia=ref, unica=True
+    )
+    await db.commit()
+    assert otra is not None and distinto is not None
+    assert await _cantidad(db) == 3
+
+
+async def test_unica_exige_referencia(db, crear_usuario):  # NTF-29
+    uid = (await crear_usuario(RolUsuario.ESTUDIANTE))._cache_auth["id"]
+    with pytest.raises(ValueError, match="referencia"):
+        await crear_notificacion(db, uid, T.ORDEN_APROBADA, datos_de_ejemplo(T.ORDEN_APROBADA), unica=True)
+    assert not db.new
