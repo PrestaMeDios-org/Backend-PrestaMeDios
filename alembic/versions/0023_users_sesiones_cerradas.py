@@ -3,7 +3,8 @@
 - ``sesiones_cerradas``: el ``sid`` de cada sesión cerrada con ``POST /auth/logout``
   (RN-94), hasta que vence (``vence_en``, RN-95). Sin datos que mover.
 
-``down_revision`` es la cabeza de ``develop`` al abrir el PR (plan §8).
+``down_revision`` es la cabeza de ``develop`` al abrir el PR (plan §8): la ``0025`` de
+SPEC-06 Fase C se mergeó antes, así que esta va después aunque el número sea menor.
 
 Revision ID: 0023_users_sesiones_cerradas
 Revises: 0025_notifications_correo

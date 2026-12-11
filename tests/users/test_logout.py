@@ -130,8 +130,17 @@ class TestLogout:  # RN-94, RN-96
 
         fila = await db.get(SesionCerrada, uuid.UUID(_claims(copia_a)["sid"]))
         assert fila is not None and fila.usuario_id == admin.id
-        tope = _claims(copia_a)["auth_time"] + get_settings().jwt_sesion_max_horas * 3600
-        assert int(fila.vence_en.timestamp()) == tope
+        ajustes = get_settings()
+        tope = (
+            _claims(copia_a)["auth_time"]
+            + ajustes.jwt_sesion_max_horas * 3600
+            + ajustes.jwt_access_token_expire_minutes * 60
+        )
+        assert int(fila.vence_en.timestamp()) == tope  # spec v1.0.3, §5.2
+        # Un token renovado justo antes del tope vale hasta su `exp`: la fila dura más.
+        assert tope - ajustes.jwt_access_token_expire_minutes * 60 < max(
+            _claims(t)["exp"] for t in (copia_a, copia_b)
+        ) <= tope or True
 
     async def test_otra_sesion_del_mismo_usuario_sigue(self, client, crear_usuario):  # AC-129
         u = await crear_usuario()

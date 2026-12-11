@@ -946,11 +946,19 @@ async def cerrar_sesion(db: AsyncSession, sesion: SesionActual) -> None:
 
     Borra antes las filas vencidas, de cualquier usuario. Repetirlo es inocuo
     (``ON CONFLICT DO NOTHING``, EC-62). Un token sin ``sid`` no deja fila: vence solo (EC-63).
+
+    ``vence_en`` suma la duración del token al tope de RN-66: ese tope se controla sólo al
+    renovar, y un token renovado justo antes vale hasta su ``exp`` (spec v1.0.3, §5.2).
     """
     ahora = datetime.now(UTC)
     await db.execute(delete(SesionCerrada).where(SesionCerrada.vence_en < ahora))
     if sesion.sid is not None:
-        tope = sesion.auth_time + get_settings().jwt_sesion_max_horas * 3600
+        ajustes = get_settings()
+        tope = (
+            sesion.auth_time
+            + ajustes.jwt_sesion_max_horas * 3600
+            + ajustes.jwt_access_token_expire_minutes * 60
+        )
         await db.execute(
             pg_insert(SesionCerrada)
             .values(
