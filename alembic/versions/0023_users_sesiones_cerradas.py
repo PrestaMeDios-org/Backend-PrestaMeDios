@@ -6,7 +6,7 @@
 ``down_revision`` es la cabeza de ``develop`` al abrir el PR (plan §8).
 
 Revision ID: 0023_users_sesiones_cerradas
-Revises: 0022_loans_ciclo_entrega
+Revises: 0025_notifications_correo
 Create Date: 2026-12-07
 """
 
@@ -17,7 +17,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0023_users_sesiones_cerradas"
-down_revision: Union[str, None] = "0022_loans_ciclo_entrega"
+down_revision: Union[str, None] = "0025_notifications_correo"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
