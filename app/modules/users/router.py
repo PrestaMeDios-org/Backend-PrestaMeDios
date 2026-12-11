@@ -155,6 +155,25 @@ async def renovar(sesion: SesionActual = Depends(get_sesion_actual)) -> TokenRes
 
 
 @auth_router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Cerrar esta sesión en el servidor",
+    responses=error_responses(401),
+)
+async def logout(
+    sesion: SesionActual = Depends(get_sesion_actual),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Cierra la sesión del token en el servidor y, con ella, todas las copias de la pestaña.
+
+    Las sesiones del mismo usuario en otros dispositivos siguen abiertas. Disponible aun con
+    cambio obligatorio de contraseña pendiente (D-07). Después, los tokens de esta sesión
+    responden ``401 TOKEN_SESION_CERRADA`` (SPEC-12 RN-94…RN-96, ADR-015).
+    """
+    await service.cerrar_sesion(db, sesion)
+
+
+@auth_router.post(
     "/me/sesiones/cerrar",
     response_model=TokenResponse,
     summary="Cerrar todas mis sesiones",

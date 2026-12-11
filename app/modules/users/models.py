@@ -1,7 +1,8 @@
 """Modelos ORM del módulo `users` (SPEC-01 §4.2, §4.3).
 
-Tablas: ``usuarios``, ``usuarios_historial_estado``, ``usuarios_historial_cambios`` y,
-para USR-02, ``tokens_recuperacion`` e ``intentos_recuperacion`` (SPEC-03 §5.2). No hay borrado físico
+Tablas: ``usuarios``, ``usuarios_historial_estado``, ``usuarios_historial_cambios``,
+para USR-02, ``tokens_recuperacion`` e ``intentos_recuperacion`` (SPEC-03 §5.2) y
+``sesiones_cerradas`` (SPEC-12 §5.2). No hay borrado físico
 de usuarios: la baja es lógica (``INACTIVO``, RN-17).
 """
 
@@ -181,3 +182,22 @@ class IntentoRecuperacion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class SesionCerrada(Base):
+    """Sesión cerrada en el servidor con ``POST /auth/logout`` (SPEC-12 §5.2, RN-94…RN-96).
+
+    Guarda el ``sid`` del token. Pasado ``vence_en`` (``auth_time`` + ``JWT_SESION_MAX_HORAS``)
+    ningún token de la sesión es válido (RN-66) y la fila se borra en el próximo cierre (RN-95).
+    """
+
+    __tablename__ = "sesiones_cerradas"
+
+    sid: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="CASCADE"), index=True
+    )
+    cerrada_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    vence_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

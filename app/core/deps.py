@@ -11,6 +11,7 @@ La autorización usa SIEMPRE los datos vigentes en base de datos; ``rol`` y
 ``sede`` del token son sólo informativos para el frontend.
 """
 
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -22,7 +23,7 @@ from app.core.enums import EstadoCuenta, RolUsuario, SedeEnum
 from app.core.errors import AppError
 from app.core.security import decodificar_token, token_invalido
 from app.database import get_db
-from app.modules.users.models import Usuario
+from app.modules.users.models import SesionCerrada, Usuario
 
 bearer_scheme = HTTPBearer(auto_error=False, description="Access token JWT (SPEC-01 §6.2).")
 
@@ -31,10 +32,14 @@ _WWW_AUTH = {"WWW-Authenticate": "Bearer"}
 
 @dataclass(frozen=True, slots=True)
 class SesionActual:
-    """Usuario autenticado y el inicio de su sesión (``auth_time``, SPEC-03 §7)."""
+    """Usuario autenticado, el inicio de su sesión (``auth_time``, SPEC-03 §7) y su ``sid``.
+
+    ``sid`` es ``None`` en tokens emitidos antes de la Fase B de SPEC-12 (EC-63).
+    """
 
     usuario: Usuario
     auth_time: int
+    sid: uuid.UUID | None = None
 
 
 async def _sesion_autenticada(
@@ -56,7 +61,11 @@ async def _sesion_autenticada(
             "La sesión fue cerrada por un cambio en tu cuenta.",
             headers=_WWW_AUTH,
         )
-    return SesionActual(usuario=usuario, auth_time=payload.auth_time)
+    if payload.sid is not None and await db.get(SesionCerrada, payload.sid) is not None:
+        raise AppError(  # SPEC-12 RN-96, NFR-26: una lectura por clave primaria
+            401, "TOKEN_SESION_CERRADA", "La sesión se cerró.", headers=_WWW_AUTH
+        )
+    return SesionActual(usuario=usuario, auth_time=payload.auth_time, sid=payload.sid)
 
 
 def _exigir_password_resuelta(usuario: Usuario) -> None:
