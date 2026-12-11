@@ -2,6 +2,7 @@
 
 import base64
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -16,7 +17,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.core.settings import JWT_ISSUER, Settings, get_settings
+from app.core.settings import JWT_ALGORITHM, JWT_ISSUER, Settings, get_settings
 
 
 def _token(**override) -> str:
@@ -53,19 +54,33 @@ class TestPassword:
 
 class TestJwt:
     def test_round_trip_y_claims(self):
+        sid = uuid.uuid4()
         token, expires_in = crear_access_token(
-            usuario_id=42, rol=RolUsuario.ADMIN_LOCAL, sede=SedeEnum.RIO_GRANDE, token_version=3
+            usuario_id=42,
+            rol=RolUsuario.ADMIN_LOCAL,
+            sede=SedeEnum.RIO_GRANDE,
+            token_version=3,
+            sid=str(sid),
         )
         assert expires_in == get_settings().jwt_access_token_expire_minutes * 60
         claims = jwt.decode(token, options={"verify_signature": False})
         assert set(claims) == {
-            "sub", "rol", "sede", "tv", "iss", "iat", "auth_time", "exp", "jti"
+            "sub", "rol", "sede", "tv", "iss", "iat", "auth_time", "exp", "jti", "sid"
         }
         assert claims["sub"] == "42" and claims["rol"] == "ADMIN_LOCAL"
         assert claims["sede"] == "Río Grande" and claims["tv"] == 3
         assert claims["auth_time"] == claims["iat"]  # sin auth_time explícito: el login
         payload = decodificar_token(token)
         assert (payload.sub, payload.tv, payload.auth_time) == (42, 3, claims["iat"])
+        assert payload.sid == sid  # SPEC-12 RN-93
+
+    @pytest.mark.parametrize("valor", [None, "no-es-uuid", 123])
+    def test_sid_ausente_o_mal_formado_es_none(self, valor):  # SPEC-12 EC-63, plan §5.1
+        claims = {"sub": "1", "tv": 0, "iss": JWT_ISSUER, "iat": 1, "exp": 2**31}
+        if valor is not None:
+            claims["sid"] = valor
+        token = jwt.encode(claims, get_settings().jwt_secret_key, algorithm=JWT_ALGORITHM)
+        assert decodificar_token(token).sid is None
 
     def test_sin_auth_time_usa_iat(self):  # RN-68, AC-93
         iat = int((datetime.now(UTC) - timedelta(minutes=1)).timestamp())

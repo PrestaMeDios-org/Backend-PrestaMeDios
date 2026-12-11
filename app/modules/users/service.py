@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from fastapi import UploadFile
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import Integer, Select, any_, bindparam, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +37,7 @@ from app.modules.files.enums import PropositoArchivo
 from app.core.settings import get_settings
 from app.modules.users.models import (
     IntentoRecuperacion,
+    SesionCerrada,
     TokenRecuperacion,
     Usuario,
     UsuarioHistorialCambios,
@@ -253,13 +256,7 @@ async def autenticar(db: AsyncSession, email: str, password: str) -> Sesion:
     usuario.ultimo_login_en = ahora
     await db.commit()
 
-    token, expires_in = crear_access_token(
-        usuario_id=usuario.id,
-        rol=usuario.rol,
-        sede=usuario.sede,
-        token_version=usuario.token_version,
-    )
-    return Sesion(usuario=usuario, access_token=token, expires_in=expires_in)
+    return _emitir_token(usuario, auth_time=None, sid=_sid_nuevo())
 
 
 async def _bloquear(db: AsyncSession, usuario_id: int) -> Usuario:
@@ -512,13 +509,7 @@ async def cambiar_password(
     _registrar_cambios(db, usuario, {"password": [_OCULTO, _OCULTO]}, actor_id=usuario.id)
     await db.commit()
     await db.refresh(usuario)
-    token, expires_in = crear_access_token(
-        usuario_id=usuario.id,
-        rol=usuario.rol,
-        sede=usuario.sede,
-        token_version=usuario.token_version,
-    )
-    return Sesion(usuario=usuario, access_token=token, expires_in=expires_in)
+    return _emitir_token(usuario, auth_time=None, sid=_sid_nuevo())  # sesión nueva (RN-93)
 
 
 async def editar_por_admin(
@@ -899,12 +890,23 @@ def _sesion_maxima() -> AppError:
     )
 
 
-def _emitir_token(usuario: Usuario, *, auth_time: int) -> Sesion:
+def _sid_nuevo() -> str:
+    """Identificador de una sesión nueva (SPEC-12 RN-93)."""
+    return str(uuid.uuid4())
+
+
+def _sid_de(sesion: SesionActual) -> str:
+    """El ``sid`` de la sesión, o uno nuevo si el token es anterior a la Fase B (RN-93)."""
+    return str(sesion.sid) if sesion.sid is not None else _sid_nuevo()
+
+
+def _emitir_token(usuario: Usuario, *, auth_time: int | None, sid: str) -> Sesion:
     token, expires_in = crear_access_token(
         usuario_id=usuario.id,
         rol=usuario.rol,
         sede=usuario.sede,
         token_version=usuario.token_version,
+        sid=sid,
         auth_time=auth_time,
     )
     return Sesion(usuario=usuario, access_token=token, expires_in=expires_in)
@@ -917,12 +919,12 @@ def renovar_sesion(sesion: SesionActual) -> Sesion:
     ``ACTIVO`` y ``token_version``, RN-67). El token nuevo conserva ``auth_time`` y vence
     a los ``JWT_ACCESS_TOKEN_EXPIRE_MINUTES``; pasadas ``JWT_SESION_MAX_HORAS`` desde
     ``auth_time`` responde ``401 TOKEN_SESION_MAXIMA`` (RN-66). El token anterior no se
-    revoca: vence solo.
+    revoca: vence solo. Conserva el ``sid`` (SPEC-12 RN-93).
     """
     tope = get_settings().jwt_sesion_max_horas * 3600
     if datetime.now(UTC).timestamp() - sesion.auth_time > tope:
         raise _sesion_maxima()
-    return _emitir_token(sesion.usuario, auth_time=sesion.auth_time)
+    return _emitir_token(sesion.usuario, auth_time=sesion.auth_time, sid=_sid_de(sesion))
 
 
 async def cerrar_sesiones(db: AsyncSession, sesion: SesionActual) -> Sesion:
@@ -930,13 +932,43 @@ async def cerrar_sesiones(db: AsyncSession, sesion: SesionActual) -> Sesion:
 
     Incrementa ``token_version`` (RN-08: todos los tokens emitidos dejan de valer) y
     devuelve uno nuevo para la pestaña actual. Conserva ``auth_time``: no es un inicio de
-    sesión nuevo, así que no estira el tope de RN-66.
+    sesión nuevo, así que no estira el tope de RN-66, y conserva el ``sid`` (SPEC-12 RN-93).
     """
     usuario = await _bloquear(db, sesion.usuario.id)
     usuario.token_version += 1
     await db.commit()
     await db.refresh(usuario)
-    return _emitir_token(usuario, auth_time=sesion.auth_time)
+    return _emitir_token(usuario, auth_time=sesion.auth_time, sid=_sid_de(sesion))
+
+
+async def cerrar_sesion(db: AsyncSession, sesion: SesionActual) -> None:
+    """Cierra en el servidor la sesión del token y todas sus copias (SPEC-12 RN-94, RN-95).
+
+    Borra antes las filas vencidas, de cualquier usuario. Repetirlo es inocuo
+    (``ON CONFLICT DO NOTHING``, EC-62). Un token sin ``sid`` no deja fila: vence solo (EC-63).
+
+    ``vence_en`` suma la duración del token al tope de RN-66: ese tope se controla sólo al
+    renovar, y un token renovado justo antes vale hasta su ``exp`` (spec v1.0.3, §5.2).
+    """
+    ahora = datetime.now(UTC)
+    await db.execute(delete(SesionCerrada).where(SesionCerrada.vence_en < ahora))
+    if sesion.sid is not None:
+        ajustes = get_settings()
+        tope = (
+            sesion.auth_time
+            + ajustes.jwt_sesion_max_horas * 3600
+            + ajustes.jwt_access_token_expire_minutes * 60
+        )
+        await db.execute(
+            pg_insert(SesionCerrada)
+            .values(
+                sid=sesion.sid,
+                usuario_id=sesion.usuario.id,
+                vence_en=datetime.fromtimestamp(tope, UTC),
+            )
+            .on_conflict_do_nothing(index_elements=["sid"])
+        )
+    await db.commit()
 
 
 # ── API pública para otros módulos (SPEC-03 §4, P3.3) ────────────────────────

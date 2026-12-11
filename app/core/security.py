@@ -62,6 +62,8 @@ class TokenPayload:
     tv: int
     auth_time: int
     """Inicio de la sesión (epoch en segundos); sin el claim, el ``iat`` (SPEC-03 RN-68)."""
+    sid: uuid.UUID | None = None
+    """Identificador de la sesión (SPEC-12 RN-93); ``None`` en tokens anteriores a la Fase B."""
 
 
 def crear_access_token(
@@ -70,12 +72,14 @@ def crear_access_token(
     rol: RolUsuario,
     sede: SedeEnum | None,
     token_version: int,
+    sid: str,
     auth_time: int | None = None,
 ) -> tuple[str, int]:
     """Emite un access token. Devuelve ``(token, expires_in_segundos)``.
 
     ``auth_time`` es el inicio de la sesión: el login lo omite (vale el ``iat``) y la
-    renovación lo conserva del token anterior (SPEC-03 RN-65).
+    renovación lo conserva del token anterior (SPEC-03 RN-65). ``sid`` identifica la sesión:
+    nuevo en el login y el cambio de contraseña, el mismo al renovar (SPEC-12 RN-93).
     """
     settings = get_settings()
     ahora = datetime.now(UTC)
@@ -91,6 +95,7 @@ def crear_access_token(
         "auth_time": auth_time if auth_time is not None else iat,
         "exp": int((ahora + timedelta(seconds=expires_in)).timestamp()),
         "jti": str(uuid.uuid4()),
+        "sid": sid,
     }
     token = jwt.encode(claims, settings.jwt_secret_key, algorithm=JWT_ALGORITHM)
     return token, expires_in
@@ -120,9 +125,20 @@ def decodificar_token(token: str) -> TokenPayload:
             sub=int(claims["sub"]),
             tv=int(claims["tv"]),
             auth_time=_entero(claims.get("auth_time", claims["iat"])),  # RN-68
+            sid=_sid(claims.get("sid")),
         )
     except (TypeError, ValueError) as exc:
         raise token_invalido() from exc
+
+
+def _sid(valor: object) -> uuid.UUID | None:
+    """El ``sid`` del token, o ``None`` si falta o no es un UUID (SPEC-12 RN-93, plan §5.1)."""
+    if not isinstance(valor, str):
+        return None
+    try:
+        return uuid.UUID(valor)
+    except ValueError:
+        return None
 
 
 def _entero(valor: object) -> int:
