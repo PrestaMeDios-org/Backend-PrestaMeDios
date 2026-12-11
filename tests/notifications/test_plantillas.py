@@ -15,7 +15,13 @@ from app.modules.notifications.plantillas import (
 from tests.notifications.conftest import datos_de_ejemplo
 
 T = TipoNotificacion
-CRITICAS = {T.ORDEN_HORARIO_AJUSTADO, T.ORDEN_CANCELACION_FORZADA, T.RESERVA_CANCELACION_FORZADA}
+CRITICAS = {
+    T.ORDEN_HORARIO_AJUSTADO,
+    T.ORDEN_CANCELACION_FORZADA,
+    T.RESERVA_CANCELACION_FORZADA,
+    T.SANCION_FALTA,
+    T.SANCION_SUSPENSION,
+}
 
 
 def test_todos_los_tipos_tienen_plantilla():  # NTF-15
@@ -69,3 +75,20 @@ def test_mensaje_largo_se_recorta_al_largo_de_la_columna():
     datos = {"numero_orden": "1", "motivo": "x" * 2000}
     _, _, mensaje = renderizar(T.ORDEN_RECHAZADA, datos)
     assert len(mensaje) == MENSAJE_MAX and mensaje.endswith("…")
+
+
+# ── Fase C (SPEC-06 §6.4.1) ──────────────────────────────────────────────────
+
+CLAVES_FASE_C = {
+    T.PRESTAMO_POR_VENCER: {"numero_orden", "devolucion"},
+    T.LLAMADO_ATENCION: {"motivo", "pendientes", "llamados_por_falta"},  # SPEC-13 §5.6
+    T.SANCION_FALTA: {"faltas_vigentes", "faltas_para_suspension"},
+    T.SANCION_SUSPENSION: {"motivo", "hasta"},
+    T.DELEGACION_INICIADA: {"vence_en"},
+    T.DELEGACION_FINALIZADA: {"vence_en"},
+}
+
+
+@pytest.mark.parametrize("tipo", list(CLAVES_FASE_C))
+def test_tipos_de_la_fase_c_con_las_claves_acordadas(tipo):  # NTF-27 (CS-01)
+    assert PLANTILLAS[tipo].claves == CLAVES_FASE_C[tipo]

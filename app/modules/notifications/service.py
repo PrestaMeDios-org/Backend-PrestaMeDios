@@ -350,13 +350,21 @@ def notificacion_a_respuesta(n: Notificacion) -> NotificacionResponse:
         referencia=referencia,
         creada_en=_local(n.creada_en),
         leida_en=_local(n.leida_en),
+        # Fase C (§6.4.6): pedido por correo si está pendiente, salió o se intentó.
+        por_correo=(
+            n.correo_pendiente
+            or n.correo_enviado_en is not None
+            or n.correo_intentos > 0
+            or n.correo_error is not None
+        ),
+        correo_enviado=n.correo_enviado_en is not None,
     )
 
 
 # ── API pública para otros módulos (SPEC-06 §6) ──────────────────────────────
 #
-# Lo que está debajo de esta línea es contrato: `loans` y `spaces` (y, en la
-# Fase C, `users`) lo importan. No hace `commit`, `rollback` ni `flush` (RN-N10).
+# Lo que está debajo de esta línea es contrato: `loans`, `spaces` y `users`
+# (sanciones, SPEC-13) lo importan. No hace `commit`, `rollback` ni `flush` (RN-N10).
 
 
 def _nueva(
@@ -364,6 +372,7 @@ def _nueva(
     tipo: TipoNotificacion,
     contenido: tuple[Severidad, str, str],
     referencia: ReferenciaNotificacion | None,
+    por_correo: bool,
 ) -> Notificacion:
     severidad, titulo, mensaje = contenido
     return Notificacion(
@@ -374,6 +383,26 @@ def _nueva(
         mensaje=mensaje,
         referencia_modulo=referencia.modulo if referencia else None,
         referencia_id=referencia.id if referencia else None,
+        correo_pendiente=por_correo,
+        correo_intentos=0,
+    )
+
+
+async def _ya_existe(
+    db: AsyncSession, usuario_id: int, tipo: TipoNotificacion, referencia: ReferenciaNotificacion
+) -> bool:
+    return (
+        await db.scalar(
+            select(Notificacion.id)
+            .where(
+                Notificacion.usuario_id == usuario_id,
+                Notificacion.tipo == tipo.value,
+                Notificacion.referencia_modulo == referencia.modulo,
+                Notificacion.referencia_id == referencia.id,
+            )
+            .limit(1)
+        )
+        is not None
     )
 
 
@@ -384,7 +413,9 @@ async def crear_notificacion(
     datos: Mapping[str, str],
     *,
     referencia: ReferenciaNotificacion | None = None,
-) -> Notificacion:
+    por_correo: bool = False,
+    unica: bool = False,
+) -> Notificacion | None:
     """Agrega una notificación a la transacción de quien llama (NOV-04, RN-N10).
 
     - No hace ``commit``, ``rollback`` ni ``flush``: si el llamador deshace su
@@ -393,8 +424,18 @@ async def crear_notificacion(
       agregar nada si falta o sobra una clave (RN-N7).
     - Arma título y mensaje con la plantilla del tipo; no consulta el estado de la
       cuenta del destinatario (RN-N12).
+    - ``por_correo`` (Fase C, RN-N15): deja el correo pendiente en la misma fila; lo
+      envía después ``enviar-correos``, nunca dentro de esta transacción.
+    - ``unica`` (Fase C, RN-N16): si ya hay una del mismo usuario, tipo y ``referencia``,
+      no agrega nada y devuelve ``None``. Exige ``referencia``.
     """
-    notificacion = _nueva(usuario_id, tipo, renderizar(tipo, datos), referencia)
+    contenido = renderizar(tipo, datos)
+    if unica:
+        if referencia is None:
+            raise ValueError("`unica=True` necesita una `referencia` para comparar.")
+        if await _ya_existe(db, usuario_id, tipo, referencia):
+            return None
+    notificacion = _nueva(usuario_id, tipo, contenido, referencia, por_correo)
     db.add(notificacion)
     return notificacion
 
@@ -406,15 +447,17 @@ async def crear_notificaciones(
     datos: Mapping[str, str],
     *,
     referencia: ReferenciaNotificacion | None = None,
+    por_correo: bool = False,
 ) -> list[Notificacion]:
     """Lo mismo que ``crear_notificacion`` para varios destinatarios (RES-05).
 
     Ids repetidos se notifican una sola vez; una lista vacía no hace nada.
+    ``por_correo`` como en ``crear_notificacion`` (RN-N15).
     """
     destinatarios = list(dict.fromkeys(usuario_ids))
     if not destinatarios:
         return []
     contenido = renderizar(tipo, datos)
-    notificaciones = [_nueva(u, tipo, contenido, referencia) for u in destinatarios]
+    notificaciones = [_nueva(u, tipo, contenido, referencia, por_correo) for u in destinatarios]
     db.add_all(notificaciones)
     return notificaciones

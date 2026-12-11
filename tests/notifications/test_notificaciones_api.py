@@ -155,3 +155,28 @@ async def test_leer_todas_deja_las_criticas(client, crear_usuario, notificar, an
     assert r.json()["no_leidas"] == 1  # las de otro usuario no se tocan
     r = await client.post(f"{B}/leer-todas", headers=auth(ana))
     assert r.json() == {"marcadas": 0}
+
+
+# ── NTF-37 · Estado del correo en la respuesta (Fase C, §6.4.6) ──────────────
+
+
+async def test_respuesta_indica_el_correo(client, db, notificar, ana):  # NTF-37
+    from sqlalchemy import update
+
+    from app.core.settings import ahora_lab
+    from app.modules.notifications.models import Notificacion
+
+    sin_correo = (await notificar(ana)).id
+    pendiente = (await notificar(ana, por_correo=True)).id
+    enviada = (await notificar(ana, por_correo=True)).id
+    await db.execute(
+        update(Notificacion)
+        .where(Notificacion.id == enviada)
+        .values(correo_pendiente=False, correo_enviado_en=ahora_lab())
+    )
+    await db.commit()
+
+    items = {n["id"]: n for n in (await client.get(B, headers=auth(ana))).json()["items"]}
+    assert (items[sin_correo]["por_correo"], items[sin_correo]["correo_enviado"]) == (False, False)
+    assert (items[pendiente]["por_correo"], items[pendiente]["correo_enviado"]) == (True, False)
+    assert (items[enviada]["por_correo"], items[enviada]["correo_enviado"]) == (True, True)
