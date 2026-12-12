@@ -36,7 +36,7 @@ Las invariantes críticas se garantizan en PostgreSQL: unicidad, `CHECK`, claves
 
 | Módulo | Prefijo | Requisitos | Estado |
 | --- | --- | --- | --- |
-| `users` | `/api/v1/auth`, `/api/v1/users` | USR-01, USR-02, USR-03, USR-04, USR-05, USR-09, GLO-01 | Implementado |
+| `users` | `/api/v1/auth`, `/api/v1/users` | USR-01, USR-02, USR-03, USR-04, USR-05, USR-09, GLO-01 (con la delegación temporal) | Implementado |
 | `config` | `/api/v1/config` | GLO-03 | Implementado |
 | `files` | `/api/v1/files` | PRE-05 (aval), USR-03 (foto) | Implementado (SPEC-03 Fase B2) |
 | `inventory` | `/api/v1/inventory` | PRE-01, PRE-02, PRE-12, PRE-14, PRE-19 | Implementado |
@@ -52,6 +52,8 @@ Las invariantes críticas se garantizan en PostgreSQL: unicidad, `CHECK`, claves
 **API pública de `users` para otros módulos.** `app.modules.users.service.datos_publicos_por_ids(db, ids)` devuelve `{id: DatosPublicosUsuario(id, nombre, apellido)}` en una sola consulta, para mostrar al solicitante en `spaces` y `loans` sin importar el modelo `Usuario` (SPEC-03 Fase A). No filtra por sede ni por estado: quien la llama sólo pasa ids que ya puede mostrar, y nunca la usa para exponer identidades en la disponibilidad.
 
 **Sanciones (USR-09, SPEC-13 Fase A).** Los administradores registran llamados de atención con motivo. Al acumular `sanciones.llamados_por_falta` llamados pendientes (3) se crea una falta, y al llegar a `sanciones.faltas_para_suspension` faltas vigentes (2) la cuenta se suspende sola por `sanciones.dias_suspension` días (7); con una falta, el administrador también puede suspender. Las cantidades son parámetros de `config` (GLO-03). Cada llamado, falta y suspensión se avisa al estudiante por la campanita y por correo. La suspensión usa el estado `SUSPENDIDO` de siempre y queda en `usuarios_historial_estado` con `origen = 'USR-09'`. Para otros módulos, `app.modules.users.service.registrar_llamado_de_atencion(db, usuario_id, motivo=…, orden_id=…, registrado_por_id=…)` registra un llamado en la transacción de quien llama, sin `commit` (C20 de SPEC-05), y `semaforos_por_ids(db, ids)` devuelve el color (`verde`, `amarillo`, `rojo`) de cada estudiante, sin motivos ni cantidades (PRE-20).
+
+**Delegación del Superadministrador (GLO-01, SPEC-13 Fase B).** Un Superadministrador titular puede delegar su rol en un Administrador Local hasta una fecha, de a lo sumo `delegacion.max_dias` días (60). Mientras dura, el delegado **es** `SUPERADMIN` sin sede en la base, así que todos los módulos lo tratan igual; al vencer o al revocarse vuelve a `ADMIN_LOCAL` con su sede original. Empezar y terminar cierran sus sesiones. El vencimiento se aplica en el primer pedido del delegado (`401 TOKEN_REVOCADO`), en el login y en `procesar-sanciones`. El delegado no puede delegar ni revocar, cambiar roles hacia o desde `SUPERADMIN`, cambiar el estado de un `SUPERADMIN` ni editar `delegacion.*`; `ULTIMO_SUPERADMIN` cuenta sólo titulares. `/auth/me` y las respuestas con token suman `delegacion: {vence_en, delegante}` para el aviso del frontend.
 
 **API pública de `notifications` para otros módulos (SPEC-06 §6).** `loans` y `spaces` avisan a un usuario con `await crear_notificacion(db, usuario_id, TipoNotificacion.<TIPO>, datos, referencia=ReferenciaNotificacion(modulo="loans", id=orden.id))`, o a varios con `crear_notificaciones(db, ids, …)`. Las dos agregan la notificación a la transacción de quien llama y **no hacen `commit`**: si el llamador deshace su cambio, el aviso también se deshace. `datos` lleva exactamente las claves de la plantilla del tipo (`app/modules/notifications/plantillas.py`), como texto y con las fechas ya formateadas; si falta o sobra una clave, lanza `ValueError` antes de guardar nada.
 
@@ -245,6 +247,9 @@ Resumen; el detalle de cada contrato, ejemplo y código de error está en `/docs
 | | `GET /api/v1/users/{id}/disciplina` | Historial disciplinario y semáforo (administradores) |
 | | `GET /api/v1/users/me/disciplina` | Mi historial disciplinario |
 | | `GET /api/v1/users/disciplina/semaforos?ids=…` | Semáforo de hasta 100 estudiantes de la sede (docentes y administradores) |
+| | `POST /api/v1/users/delegaciones` | Delegar el rol de Superadministrador en un Administrador Local hasta una fecha (titular) |
+| | `POST /api/v1/users/delegaciones/{id}/revocacion` | Revocar una delegación (titular) |
+| | `GET /api/v1/users/delegaciones` | Delegaciones activas y pasadas (Superadministrador) |
 | | `DELETE /api/v1/users/{id}/foto` | Quitar la foto de una cuenta (el `ADMIN_LOCAL`, sólo de estudiantes y docentes de su sede) |
 | Archivos | `POST /api/v1/files/archivos` | Subir el PDF de aval (estudiantes y docentes; multipart: `archivo` y `proposito=AVAL_PRESTAMO`). Queda sin vincular hasta que `loans` lo asocia a la orden |
 | | `GET /api/v1/files/archivos/{id}/contenido` | Descargar un archivo; `404` si no corresponde verlo |
@@ -305,7 +310,7 @@ alembic current               # revisión actual
 - Cada módulo nuevo registra sus modelos en `alembic/env.py`.
 - **Mantenimiento de archivos:** `python -m app.modules.files.cli limpiar-huerfanos [--horas N]` borra los archivos sin vincular más viejos que `ARCHIVO_HUERFANO_HORAS`. Es idempotente; conviene programarlo una vez por día en el despliegue.
 - **Correo de las notificaciones:** `python -m app.modules.notifications.cli enviar-correos [--lote 50]` envía los pendientes, críticos primero; al llegar a `EMAIL_LIMITE_DIARIO` deja el resto para la corrida siguiente y reintenta hasta 3 veces los que fallan. `python -m app.modules.notifications.cli avisar-vencimientos` avisa los préstamos por vencer (según `notificacion.aviso_vencimiento_horas`) y los demorados, una vez por orden. Los dos corren desde `deploy/crontab` y terminan con código 2 si falta una función pública de `users` o `loans` (SPEC-06 §6.4.5).
-- **Sanciones:** `python -m app.modules.users.cli procesar-sanciones` pasa a `ACTIVO` las cuentas cuya suspensión venció (USR-09). Corre desde `deploy/crontab` cada 5 minutos, con el latido `MONITOREO_PING_SANCIONES`; el login también levanta una suspensión vencida.
+- **Sanciones y delegaciones:** `python -m app.modules.users.cli procesar-sanciones` pasa a `ACTIVO` las cuentas cuya suspensión venció (USR-09) y termina las delegaciones vencidas (GLO-01). Corre desde `deploy/crontab` cada 5 minutos, con el latido `MONITOREO_PING_SANCIONES`; el login también levanta una suspensión vencida.
 - Requiere la extensión `btree_gist` (la crea la migración `0001`; el usuario necesita permiso para crear extensiones o un administrador debe crearla antes).
 
 ---

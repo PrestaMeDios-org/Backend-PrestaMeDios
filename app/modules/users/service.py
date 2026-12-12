@@ -234,6 +234,11 @@ async def autenticar(db: AsyncSession, email: str, password: str) -> Sesion:
         raise _credenciales_invalidas()  # RN-07: no se revela el estado
 
     ahora = datetime.now(UTC)
+    from app.modules.users import delegacion  # import diferido: `delegacion` importa este módulo
+
+    if await delegacion.vencer_si_corresponde(db, usuario, ahora):  # SPEC-13 RN-114 b
+        await db.commit()
+        await db.refresh(usuario)
     if (
         usuario.estado == E.SUSPENDIDO
         and usuario.suspendido_hasta is not None
@@ -399,6 +404,11 @@ async def cambiar_estado(
     if actor.rol == RolUsuario.ADMIN_LOCAL and objetivo.rol not in ROLES_GESTIONABLES_POR_ADMIN_LOCAL:
         await db.rollback()
         raise permiso_insuficiente()
+    from app.modules.users import delegacion  # import diferido: `delegacion` importa este módulo
+
+    if delegacion.es_delegado(actor) and objetivo.rol == RolUsuario.SUPERADMIN:
+        await db.rollback()  # SPEC-13 RN-116: el delegado no cambia el estado de un SUPERADMIN
+        raise permiso_insuficiente()
 
     anterior = objetivo.estado
     nuevo = EstadoCuenta(req.nuevo_estado)
@@ -412,12 +422,17 @@ async def cambiar_estado(
             estado_actual=anterior.value,
         )
 
+    if delegacion.es_delegado(objetivo) and nuevo in (E.SUSPENDIDO, E.INACTIVO):
+        # SPEC-13 RN-114, RN-118: vuelve a ADMIN_LOCAL antes de cambiar el estado.
+        await delegacion.terminar_por_cuenta_inactiva(db, objetivo, actor.id)
+
     if objetivo.rol == RolUsuario.SUPERADMIN and anterior == E.ACTIVO and nuevo != E.ACTIVO:
         otros_activos = await db.scalars(
             select(Usuario.id)
             .where(
                 Usuario.rol == RolUsuario.SUPERADMIN,
                 Usuario.estado == E.ACTIVO,
+                Usuario.delegacion_vence_en.is_(None),  # SPEC-13 RN-118: sólo titulares
                 Usuario.id != objetivo.id,
             )
             .with_for_update()
@@ -538,6 +553,21 @@ async def editar_por_admin(
 
         nuevo_rol = datos.rol if "rol" in campos else objetivo.rol
         nueva_sede = datos.sede if "sede" in campos else objetivo.sede
+        cambia_alcance = nuevo_rol != objetivo.rol or nueva_sede != objetivo.sede
+        from app.modules.users import delegacion  # import diferido
+
+        if cambia_alcance and delegacion.es_delegado(objetivo):
+            raise AppError(  # SPEC-13 RN-118: primero se revoca la delegación
+                409,
+                "DELEGACION_ACTIVA",
+                "La cuenta tiene una delegación activa: revocala antes de cambiar su rol o sede.",
+            )
+        if (
+            cambia_alcance
+            and delegacion.es_delegado(actor)
+            and RolUsuario.SUPERADMIN in (objetivo.rol, nuevo_rol)
+        ):
+            raise permiso_insuficiente()  # SPEC-13 RN-116
         if es_local:
             if nuevo_rol not in ROLES_GESTIONABLES_POR_ADMIN_LOCAL:
                 raise permiso_insuficiente()
@@ -561,6 +591,7 @@ async def editar_por_admin(
                 .where(
                     Usuario.rol == RolUsuario.SUPERADMIN,
                     Usuario.estado == E.ACTIVO,
+                    Usuario.delegacion_vence_en.is_(None),  # SPEC-13 RN-118: sólo titulares
                     Usuario.id != objetivo.id,
                 )
                 .with_for_update()
