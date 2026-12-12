@@ -1,9 +1,9 @@
-"""Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2).
+"""Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4).
 
 Refleja el estado de ``parametros_globales`` después de la última migración que
-toca parámetros (hoy ``0017_config_sedes``): con esta lista se siembra la base de
+toca parámetros (hoy ``0024_users_sanciones``): con esta lista se siembra la base de
 tests. Las migraciones guardan una copia congelada al crearse y
-``tests/config/test_semilla.py`` verifica que ``0005`` más ``0017`` den esta lista.
+``tests/config/test_semilla.py`` verifica que ``0005``, ``0017`` y ``0024`` den esta lista.
 Una clave nueva se agrega con una migración nueva.
 """
 
@@ -165,5 +165,42 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
         "unidad": None,
         "valor_min": None,
         "valor_max": None,
+    },
+    # ── SPEC-13 · sanciones (USR-09, GLO-03) ──
+    {
+        "clave": "sanciones.llamados_por_falta",
+        "tipo": "ENTERO",
+        "valor": 3,
+        "descripcion": "Llamados de atención pendientes que se convierten en una falta (USR-09, ADR-022 d).",
+        "unidad": "llamados",
+        "valor_min": 1,
+        "valor_max": 10,
+    },
+    {
+        "clave": "sanciones.faltas_para_suspension",
+        "tipo": "ENTERO",
+        "valor": 2,
+        "descripcion": "Faltas vigentes que suspenden la cuenta automáticamente (USR-09, ADR-022 d).",
+        "unidad": "faltas",
+        "valor_min": 1,
+        "valor_max": 10,
+    },
+    {
+        "clave": "sanciones.dias_suspension",
+        "tipo": "ENTERO",
+        "valor": 7,
+        "descripcion": "Duración de una suspensión por sanción, decidida o automática (USR-09).",
+        "unidad": "días",
+        "valor_min": 1,
+        "valor_max": 180,
+    },
+    {
+        "clave": "sanciones.vigencia_faltas_dias",
+        "tipo": "ENTERO",
+        "valor": 0,
+        "descripcion": "Días que una falta cuenta para la suspensión automática; 0: no vencen (USR-09).",
+        "unidad": "días",
+        "valor_min": 0,
+        "valor_max": 730,
     },
 ]

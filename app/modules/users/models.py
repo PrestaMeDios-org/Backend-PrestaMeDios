@@ -2,7 +2,8 @@
 
 Tablas: ``usuarios``, ``usuarios_historial_estado``, ``usuarios_historial_cambios``,
 para USR-02, ``tokens_recuperacion`` e ``intentos_recuperacion`` (SPEC-03 §5.2) y
-``sesiones_cerradas`` (SPEC-12 §5.2). No hay borrado físico
+``sesiones_cerradas`` (SPEC-12 §5.2); ``llamados_atencion`` y ``faltas`` (USR-09, SPEC-13 §5.2).
+No hay borrado físico
 de usuarios: la baja es lógica (``INACTIVO``, RN-17).
 """
 
@@ -104,6 +105,7 @@ class UsuarioHistorialEstado(Base):
 
     __tablename__ = "usuarios_historial_estado"
     __table_args__ = (
+        CheckConstraint("origen IS NULL OR origen = 'USR-09'", name="origen_valido"),
         Index(
             "ix_usuarios_historial_estado_usuario_id_created_at", "usuario_id", "created_at"
         ),
@@ -115,6 +117,8 @@ class UsuarioHistorialEstado(Base):
     estado_nuevo: Mapped[EstadoCuenta] = mapped_column(ESTADO_CUENTA_ENUM)
     motivo: Mapped[str | None] = mapped_column(String(500))
     actor_id: Mapped[int | None] = mapped_column(ForeignKey("usuarios.id", ondelete="SET NULL"))
+    # SPEC-13 D-02: ``'USR-09'`` distingue una suspensión por sanción de una administrativa.
+    origen: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -202,3 +206,81 @@ class SesionCerrada(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     vence_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class Falta(Base):
+    """Falta: se crea al acumular ``sanciones.llamados_por_falta`` llamados (USR-09, RN-101).
+
+    Cuenta para la suspensión automática mientras no se haya usado en una
+    (``usada_en_suspension_en``) y, si ``sanciones.vigencia_faltas_dias > 0``, mientras esté
+    dentro de ese plazo (RN-102, RN-104). Nunca se borra (RN-111).
+    """
+
+    __tablename__ = "faltas"
+    __table_args__ = (
+        Index(
+            "ix_faltas_vigentes",
+            "usuario_id",
+            postgresql_where=text("usada_en_suspension_en IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="RESTRICT"), index=True
+    )
+    usada_en_suspension_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    creada_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LlamadoAtencion(Base):
+    """Llamado de atención a un estudiante (USR-09, SPEC-13 §5.2).
+
+    Pendiente mientras no esté anulado ni forme parte de una falta. ``orden_id`` no tiene
+    FK: es de ``loans`` y sólo orienta (D-03). Nunca se borra (RN-111).
+    """
+
+    __tablename__ = "llamados_atencion"
+    __table_args__ = (
+        CheckConstraint("length(btrim(motivo)) > 0", name="motivo_no_vacio"),
+        CheckConstraint(
+            "(anulado_en IS NULL AND anulado_por_id IS NULL AND motivo_anulacion IS NULL) OR "
+            "(anulado_en IS NOT NULL AND anulado_por_id IS NOT NULL "
+            "AND motivo_anulacion IS NOT NULL)",
+            name="anulacion_coherente",
+        ),
+        CheckConstraint("anulado_en IS NULL OR falta_id IS NULL", name="anulado_sin_falta"),
+        Index(
+            "ix_llamados_atencion_pendientes",
+            "usuario_id",
+            postgresql_where=text("falta_id IS NULL AND anulado_en IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
+    usuario_id: Mapped[int] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="RESTRICT"), index=True
+    )
+    motivo: Mapped[str] = mapped_column(String(500))
+    orden_id: Mapped[int | None] = mapped_column(Integer)
+    registrado_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="SET NULL")
+    )
+    falta_id: Mapped[int | None] = mapped_column(ForeignKey("faltas.id", ondelete="RESTRICT"))
+    anulado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    anulado_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="SET NULL")
+    )
+    motivo_anulacion: Mapped[str | None] = mapped_column(String(500))
+    creado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def estado(self) -> str:
+        """``pendiente``, ``en_falta`` o ``anulado`` (RN-101, RN-106)."""
+        if self.anulado_en is not None:
+            return "anulado"
+        return "en_falta" if self.falta_id is not None else "pendiente"
