@@ -137,8 +137,9 @@ def _registrar_historial(
     *,
     motivo: str | None,
     actor_id: int | None,
+    origen: str | None = None,
 ) -> None:
-    """RN-22: traza inmutable en la misma transacción."""
+    """RN-22: traza inmutable en la misma transacción. ``origen``: SPEC-13 D-02."""
     db.add(
         UsuarioHistorialEstado(
             usuario_id=usuario.id,
@@ -146,6 +147,7 @@ def _registrar_historial(
             estado_nuevo=nuevo,
             motivo=motivo,
             actor_id=actor_id,
+            origen=origen,
         )
     )
 
@@ -975,6 +977,41 @@ async def cerrar_sesion(db: AsyncSession, sesion: SesionActual) -> None:
 #
 # Lo que está debajo de esta línea es contrato: `spaces` y `loans` lo importan.
 # El resto de este archivo es interno de `users`.
+#
+# Sanciones (SPEC-13 §5.4): viven en ``users.sanciones`` y se reexportan acá para que los
+# otros módulos importen siempre de ``users.service``. Import diferido: ``sanciones``
+# importa este módulo.
+
+
+async def registrar_llamado_de_atencion(
+    db: AsyncSession,
+    usuario_id: int,
+    *,
+    motivo: str,
+    orden_id: int | None = None,
+    registrado_por_id: int | None = None,
+):
+    """Registra un llamado de atención (USR-09) en la transacción del llamador (C20).
+
+    No hace ``commit``; aplica la conversión en falta y la suspensión automática y deja
+    los avisos. ``ValueError`` si el usuario no es un estudiante activo o suspendido.
+    Ver ``users.sanciones.registrar_llamado_de_atencion``.
+    """
+    from app.modules.users import sanciones
+
+    return await sanciones.registrar_llamado_de_atencion(
+        db, usuario_id, motivo=motivo, orden_id=orden_id, registrado_por_id=registrado_por_id
+    )
+
+
+async def semaforos_por_ids(db: AsyncSession, ids: Iterable[int]) -> dict[int, str]:
+    """Color disciplinario (``verde``, ``amarillo``, ``rojo``) de cada estudiante (RN-107).
+
+    Sin motivos ni cantidades (P6); omite los ids que no son de estudiantes.
+    """
+    from app.modules.users import sanciones
+
+    return await sanciones.semaforos_por_ids(db, ids)
 
 
 @dataclass(frozen=True, slots=True)

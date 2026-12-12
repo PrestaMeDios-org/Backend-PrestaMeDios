@@ -18,7 +18,7 @@ from app.core.enums import EstadoCuenta, RolUsuario, SedeEnum
 from app.core.errors import error_responses
 from app.database import get_db
 from app.modules.files.router import content_length
-from app.modules.users import service
+from app.modules.users import sanciones, service
 from app.modules.users.models import Usuario
 from app.modules.users.schemas import (
     CambioEstadoRequest,
@@ -36,7 +36,15 @@ from app.modules.users.schemas import (
     UsuarioAdminCreate,
     UsuarioDetalle,
     UsuarioPublico,
-    UsuarioResumen,
+    DisciplinaPropiaResponse,
+    DisciplinaResponse,
+    EstadoDisciplinarioResponse,
+    LlamadoCreate,
+    LlamadoResponse,
+    MotivoRequest,
+    ResultadoLlamadoResponse,
+    Semaforo,
+    UsuarioDirectorio,
 )
 
 auth_router = APIRouter()
@@ -304,11 +312,65 @@ async def listar_usuarios(
         limit=limit,
         offset=offset,
     )
+    colores = await sanciones.semaforos_por_ids(db, (u.id for u in items))  # SPEC-13 RN-107
     return PaginaUsuarios(
-        items=[UsuarioResumen.model_validate(u) for u in items],
+        items=[
+            UsuarioDirectorio.model_validate(u).model_copy(
+                update={"estado_disciplinario": colores.get(u.id)}
+            )
+            for u in items
+        ],
         total=total,
         limit=limit,
         offset=offset,
+    )
+
+
+# ── SPEC-13 · rutas fijas: van antes de `/{usuario_id}` ──────────────────────
+
+
+@users_router.get(
+    "/me/disciplina",
+    response_model=DisciplinaPropiaResponse,
+    summary="Mi historial disciplinario",
+    responses=error_responses(401, 403),
+)
+async def mi_disciplina(
+    usuario: Usuario = Depends(_sesion_activa),
+    db: AsyncSession = Depends(get_db),
+) -> sanciones.Disciplina:
+    """Llamados, faltas y suspensiones propias, sin datos de quien los registró (USR-09, P6)."""
+    return await sanciones.historial_disciplinario(db, usuario)
+
+
+@users_router.get(
+    "/disciplina/semaforos",
+    response_model=dict[str, Semaforo],
+    summary="Semáforo disciplinario de varios estudiantes",
+    responses=error_responses(401, 403, 422),
+)
+async def semaforos(
+    ids: str = Query(
+        ...,
+        pattern=r"^[1-9][0-9]{0,9}(,[1-9][0-9]{0,9}){0,99}$",
+        description="Hasta 100 ids separados por coma.",
+        examples=["12,15,40"],
+    ),
+    actor: Usuario = Depends(
+        require_roles(RolUsuario.DOCENTE, RolUsuario.ADMIN_LOCAL, RolUsuario.SUPERADMIN)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Sólo el color (USR-09, RN-107). Los ids fuera de la sede del actor o que no son de
+    estudiantes se omiten, sin ``403`` ni ``404``, para no revelar su existencia (P6)."""
+    colores = await sanciones.semaforos_en_alcance(db, actor, (int(i) for i in ids.split(",")))
+    return {str(uid): color for uid, color in colores.items()}
+
+
+async def _detalle(db: AsyncSession, usuario: Usuario) -> UsuarioDetalle:
+    colores = await sanciones.semaforos_por_ids(db, [usuario.id])
+    return UsuarioDetalle.model_validate(usuario).model_copy(
+        update={"estado_disciplinario": colores.get(usuario.id)}
     )
 
 
@@ -322,9 +384,9 @@ async def obtener_usuario(
     usuario_id: int,
     actor: Usuario = Depends(_solo_admins),
     db: AsyncSession = Depends(get_db),
-) -> Usuario:
+) -> UsuarioDetalle:
     """Fuera de la jurisdicción del ``ADMIN_LOCAL`` responde 404 (RN-11)."""
-    return await service.obtener_en_alcance(db, actor, usuario_id)
+    return await _detalle(db, await service.obtener_en_alcance(db, actor, usuario_id))
 
 
 @users_router.post(
@@ -357,6 +419,94 @@ async def cambiar_estado(
 ) -> Usuario:
     """Transiciones de SPEC-01 §3.2 con jurisdicción por sede (USR-04, USR-05, GLO-01)."""
     return await service.cambiar_estado(db, actor, usuario_id, payload)
+
+
+# ── SPEC-13 · Llamados de atención, faltas y suspensión (USR-09) ─────────────
+
+
+@users_router.post(
+    "/{usuario_id}/llamados",
+    response_model=ResultadoLlamadoResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Registrar un llamado de atención",
+    responses=error_responses(401, 403, 404, 422),
+)
+async def registrar_llamado(
+    usuario_id: int,
+    payload: LlamadoCreate,
+    actor: Usuario = Depends(_solo_admins),
+    db: AsyncSession = Depends(get_db),
+) -> ResultadoLlamadoResponse:
+    """Llamado a un estudiante de la jurisdicción del actor (USR-09, RN-100).
+
+    Al llegar a ``sanciones.llamados_por_falta`` pendientes se crea una falta, y al llegar
+    a ``sanciones.faltas_para_suspension`` faltas vigentes la cuenta se suspende sola
+    (RN-101, RN-104). Cada evento se avisa al estudiante (RN-110).
+    """
+    resultado = await sanciones.registrar_llamado(
+        db, actor, usuario_id, motivo=payload.motivo, orden_id=payload.orden_id
+    )
+    return ResultadoLlamadoResponse(
+        llamado=LlamadoResponse.model_validate(resultado.llamado),
+        falta_creada=resultado.falta_creada,
+        suspendido_hasta=resultado.suspendido_hasta,
+        estado_disciplinario=EstadoDisciplinarioResponse.model_validate(resultado.estado),
+    )
+
+
+@users_router.patch(
+    "/{usuario_id}/llamados/{llamado_id}/anulacion",
+    response_model=LlamadoResponse,
+    summary="Anular un llamado de atención pendiente",
+    responses=error_responses(401, 403, 404, 409, 422),
+)
+async def anular_llamado(
+    usuario_id: int,
+    llamado_id: int,
+    payload: MotivoRequest,
+    actor: Usuario = Depends(_solo_admins),
+    db: AsyncSession = Depends(get_db),
+):
+    """Un llamado que ya forma parte de una falta no se anula: ``409 LLAMADO_NO_ANULABLE``
+    (USR-09, RN-106, D-06)."""
+    return await sanciones.anular_llamado(db, actor, usuario_id, llamado_id, payload.motivo)
+
+
+@users_router.post(
+    "/{usuario_id}/sanciones/suspender",
+    response_model=UsuarioDetalle,
+    summary="Suspender por sanción (con una falta vigente)",
+    responses=error_responses(401, 403, 404, 409, 422),
+)
+async def suspender_por_sancion(
+    usuario_id: int,
+    payload: MotivoRequest,
+    actor: Usuario = Depends(_solo_admins),
+    db: AsyncSession = Depends(get_db),
+) -> UsuarioDetalle:
+    """Suspende por ``sanciones.dias_suspension`` días y revoca las sesiones (USR-09, RN-103).
+
+    Sin falta vigente responde ``409 SIN_FALTA_VIGENTE``. Para levantarla antes, ``PATCH
+    /users/{id}/estado`` con ``ACTIVO`` (RN-105).
+    """
+    return await _detalle(
+        db, await sanciones.suspender_por_sancion(db, actor, usuario_id, payload.motivo)
+    )
+
+
+@users_router.get(
+    "/{usuario_id}/disciplina",
+    response_model=DisciplinaResponse,
+    summary="Historial disciplinario de un estudiante",
+    responses=error_responses(401, 403, 404),
+)
+async def disciplina(
+    usuario_id: int,
+    actor: Usuario = Depends(_solo_admins),
+    db: AsyncSession = Depends(get_db),
+) -> sanciones.Disciplina:
+    """Llamados (con anulados), faltas, suspensiones por sanción y semáforo (USR-09)."""
+    return await sanciones.disciplina_en_alcance(db, actor, usuario_id)
 
 
 @users_router.patch(

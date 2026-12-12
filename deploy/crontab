@@ -18,5 +18,9 @@
 # Avisos de préstamos por vencer y demorados (NOV-03, SPEC-06 §6.4.4), una vez por orden.
 */30 * * * * python -m app.modules.notifications.cli avisar-vencimientos && /app/deploy/latido.sh MONITOREO_PING_AVISOS
 
+# Suspensiones por sanción vencidas → ACTIVO (USR-09, SPEC-13 §5.5, CS-05), para que el
+# semáforo no muestre rojo de más; el login también las levanta.
+*/5 * * * * python -m app.modules.users.cli procesar-sanciones && /app/deploy/latido.sh MONITOREO_PING_SANCIONES
+
 # Pendientes de otros perfiles (agregarlas cuando existan los comandos):
 #   X1, Perfil 3: python -m app.modules.loans.cli procesar-vencimientos

@@ -1,4 +1,9 @@
-"""CLI de bootstrap del Superadministrador inicial (SPEC-01 §11.1).
+"""CLI de ``users``: bootstrap del Superadministrador (SPEC-01 §11.1) y sanciones (SPEC-13 §5.5).
+
+``procesar-sanciones`` pasa a ``ACTIVO`` las suspensiones vencidas (USR-09, RN-105). Es
+idempotente y lo corre ``deploy/crontab`` cada 5 minutos::
+
+    python -m app.modules.users.cli procesar-sanciones
 
 Uso::
 
@@ -72,7 +77,20 @@ def _leer_password() -> str:
     return password
 
 
+async def _procesar_sanciones(_: argparse.Namespace) -> int:
+    """Suspensiones vencidas → ``ACTIVO`` (RN-105). Un error termina con código ≠ 0 (RN-P07)."""
+    from app.modules.users.sanciones import procesar_vencimientos_de_suspension
+
+    async with AsyncSessionLocal() as db:
+        activadas = await procesar_vencimientos_de_suspension(db)
+        await db.commit()
+    print(f"Sanciones: {activadas} suspensiones vencidas pasaron a ACTIVO.")
+    return 0
+
+
 async def _main(args: argparse.Namespace) -> int:
+    if args.comando == "procesar-sanciones":
+        return await _procesar_sanciones(args)
     try:
         datos = UsuarioAdminCreate(
             email=args.email,
@@ -106,6 +124,10 @@ def main() -> None:
     crear.add_argument("--apellido", required=True)
     crear.add_argument("--dni", required=True)
     crear.add_argument("--telefono", required=True)  # SPEC-09 D-11, RN-86
+    sub.add_parser(
+        "procesar-sanciones",
+        help="Activa las cuentas cuya suspensión venció (USR-09, SPEC-13 §5.5).",
+    )
     args = parser.parse_args()
     sys.exit(asyncio.run(_main(args)))
 
