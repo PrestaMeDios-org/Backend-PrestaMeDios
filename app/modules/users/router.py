@@ -18,7 +18,7 @@ from app.core.enums import EstadoCuenta, RolUsuario, SedeEnum
 from app.core.errors import error_responses
 from app.database import get_db
 from app.modules.files.router import content_length
-from app.modules.users import sanciones, service
+from app.modules.users import delegacion, sanciones, service
 from app.modules.users.models import Usuario
 from app.modules.users.schemas import (
     CambioEstadoRequest,
@@ -45,6 +45,10 @@ from app.modules.users.schemas import (
     ResultadoLlamadoResponse,
     Semaforo,
     UsuarioDirectorio,
+    DelegacionCreate,
+    DelegacionDeSesion,
+    DelegacionResponse,
+    UsuarioSesion,
 )
 
 auth_router = APIRouter()
@@ -81,26 +85,33 @@ async def registrar(payload: RegistroRequest, db: AsyncSession = Depends(get_db)
 )
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> TokenResponse:
     """Verifica credenciales y estado de la cuenta y emite un access token (USR-01)."""
-    sesion = await service.autenticar(db, payload.email, payload.password)
-    return TokenResponse(
-        access_token=sesion.access_token,
-        expires_in=sesion.expires_in,
-        usuario=UsuarioPublico.model_validate(sesion.usuario),
+    return await _token_response(db, await service.autenticar(db, payload.email, payload.password))
+
+
+async def _usuario_sesion(db: AsyncSession, usuario: Usuario) -> UsuarioSesion:
+    """Perfil con la delegación activa, si la hay (SPEC-13 §6.3)."""
+    activa = await delegacion.delegacion_de_sesion(db, usuario)
+    return UsuarioSesion.model_validate(usuario).model_copy(
+        update={"delegacion": DelegacionDeSesion.model_validate(activa) if activa else None}
     )
 
 
 @auth_router.get(
     "/me",
-    response_model=UsuarioPublico,
+    response_model=UsuarioSesion,
     summary="Perfil de la sesión actual",
     responses=error_responses(401),
 )
-async def me(usuario: Usuario = Depends(get_current_user_permitiendo_cambio)) -> Usuario:
+async def me(
+    usuario: Usuario = Depends(get_current_user_permitiendo_cambio),
+    db: AsyncSession = Depends(get_db),
+) -> UsuarioSesion:
     """Devuelve el perfil vigente en base de datos del usuario autenticado (UC-04).
 
-    Disponible aun con cambio obligatorio de contraseña pendiente (SPEC-02 RN-33).
+    Disponible aun con cambio obligatorio de contraseña pendiente (SPEC-02 RN-33). Un
+    Superadministrador delegado recibe ``delegacion`` con el vencimiento (GLO-01).
     """
-    return usuario
+    return await _usuario_sesion(db, usuario)
 
 
 @auth_router.patch(
@@ -130,19 +141,14 @@ async def cambiar_password(
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     """Emite un token nuevo y cierra las demás sesiones (USR-03, SPEC-02 UC-11)."""
-    sesion = await service.cambiar_password(db, usuario, payload)
+    return await _token_response(db, await service.cambiar_password(db, usuario, payload))
+
+
+async def _token_response(db: AsyncSession, sesion: service.Sesion) -> TokenResponse:
     return TokenResponse(
         access_token=sesion.access_token,
         expires_in=sesion.expires_in,
-        usuario=UsuarioPublico.model_validate(sesion.usuario),
-    )
-
-
-def _token_response(sesion: service.Sesion) -> TokenResponse:
-    return TokenResponse(
-        access_token=sesion.access_token,
-        expires_in=sesion.expires_in,
-        usuario=UsuarioPublico.model_validate(sesion.usuario),
+        usuario=await _usuario_sesion(db, sesion.usuario),
     )
 
 
@@ -152,14 +158,17 @@ def _token_response(sesion: service.Sesion) -> TokenResponse:
     summary="Renovar el access token de la sesión actual",
     responses=error_responses(401),
 )
-async def renovar(sesion: SesionActual = Depends(get_sesion_actual)) -> TokenResponse:
+async def renovar(
+    sesion: SesionActual = Depends(get_sesion_actual),
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
     """Cambia un token vigente por otro nuevo con el mismo inicio de sesión (D-06 de SPEC-01).
 
     Disponible aun con cambio obligatorio de contraseña pendiente. Pasadas
     ``JWT_SESION_MAX_HORAS`` desde el login responde ``401 TOKEN_SESION_MAXIMA`` y hay que
     volver a iniciar sesión (SPEC-03 RN-65…RN-68).
     """
-    return _token_response(service.renovar_sesion(sesion))
+    return await _token_response(db, service.renovar_sesion(sesion))
 
 
 @auth_router.post(
@@ -195,7 +204,7 @@ async def cerrar_sesiones(
 
     Sirve para cerrar una sesión olvidada en una computadora compartida (D-14).
     """
-    return _token_response(await service.cerrar_sesiones(db, sesion))
+    return await _token_response(db, await service.cerrar_sesiones(db, sesion))
 
 
 @auth_router.put(
@@ -365,6 +374,62 @@ async def semaforos(
     estudiantes se omiten, sin ``403`` ni ``404``, para no revelar su existencia (P6)."""
     colores = await sanciones.semaforos_en_alcance(db, actor, (int(i) for i in ids.split(",")))
     return {str(uid): color for uid, color in colores.items()}
+
+
+# ── SPEC-13 · Delegación temporal del Superadministrador (GLO-01) ────────────
+
+
+@users_router.post(
+    "/delegaciones",
+    response_model=DelegacionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Delegar mi rol de Superadministrador hasta una fecha",
+    responses=error_responses(401, 403, 409, 422),
+)
+async def delegar(
+    payload: DelegacionCreate,
+    actor: Usuario = Depends(_solo_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> delegacion.VistaDelegacion:
+    """Sólo un titular, en un Administrador Local activo (GLO-01, RN-112…RN-115).
+
+    El delegado pasa a ``SUPERADMIN`` sin sede hasta ``vence_en`` (a lo sumo
+    ``delegacion.max_dias`` días) y sus sesiones se cierran.
+    """
+    fila = await delegacion.delegar(
+        db, actor, delegado_id=payload.delegado_id, vence_en=payload.vence_en,
+        motivo=payload.motivo,
+    )
+    return await delegacion.vista(db, fila)
+
+
+@users_router.post(
+    "/delegaciones/{delegacion_id}/revocacion",
+    response_model=DelegacionResponse,
+    summary="Revocar una delegación antes de que venza",
+    responses=error_responses(401, 403, 404),
+)
+async def revocar_delegacion(
+    delegacion_id: int,
+    actor: Usuario = Depends(_solo_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> delegacion.VistaDelegacion:
+    """La revoca un titular; el delegado no (GLO-01, RN-117, D-11)."""
+    return await delegacion.vista(db, await delegacion.revocar(db, actor, delegacion_id))
+
+
+@users_router.get(
+    "/delegaciones",
+    response_model=list[DelegacionResponse],
+    summary="Delegaciones activas y pasadas",
+    responses=error_responses(401, 403),
+)
+async def listar_delegaciones(
+    _: Usuario = Depends(_solo_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[delegacion.VistaDelegacion]:
+    """Con nombre y apellido de las partes, la más nueva primero (GLO-01, P6)."""
+    return await delegacion.listar(db)
 
 
 async def _detalle(db: AsyncSession, usuario: Usuario) -> UsuarioDetalle:

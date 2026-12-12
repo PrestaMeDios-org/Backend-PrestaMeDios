@@ -1,9 +1,9 @@
 """Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4).
 
 Refleja el estado de ``parametros_globales`` después de la última migración que
-toca parámetros (hoy ``0024_users_sanciones``): con esta lista se siembra la base de
+toca parámetros (hoy ``0026_users_delegacion``): con esta lista se siembra la base de
 tests. Las migraciones guardan una copia congelada al crearse y
-``tests/config/test_semilla.py`` verifica que ``0005``, ``0017`` y ``0024`` den esta lista.
+``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024`` y ``0026`` den esta lista.
 Una clave nueva se agrega con una migración nueva.
 """
 
@@ -202,5 +202,15 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
         "unidad": "días",
         "valor_min": 0,
         "valor_max": 730,
+    },
+    # ── SPEC-13 · delegación del Superadministrador (GLO-01, GLO-03) ──
+    {
+        "clave": "delegacion.max_dias",
+        "tipo": "ENTERO",
+        "valor": 60,
+        "descripcion": "Duración máxima de una delegación del rol de Superadministrador (GLO-01).",
+        "unidad": "días",
+        "valor_min": 1,
+        "valor_max": 180,
     },
 ]

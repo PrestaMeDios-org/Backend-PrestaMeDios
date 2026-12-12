@@ -14,6 +14,7 @@ La autorización usa SIEMPRE los datos vigentes en base de datos; ``rol`` y
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -54,6 +55,20 @@ async def _sesion_autenticada(
     usuario = await db.get(Usuario, payload.sub)
     if usuario is None:
         raise token_invalido()
+    # SPEC-13 RN-114 a: una delegación vencida termina en el primer pedido del delegado. Sin
+    # delegación sólo compara una columna ya cargada (NFR-29). Import diferido: `users`
+    # importa este módulo.
+    if usuario.delegacion_vence_en is not None and usuario.delegacion_vence_en <= datetime.now(UTC):
+        from app.modules.users.delegacion import vencer_si_corresponde
+
+        await vencer_si_corresponde(db, usuario)
+        await db.commit()
+        raise AppError(
+            401,
+            "TOKEN_REVOCADO",
+            "La sesión fue cerrada por un cambio en tu cuenta.",
+            headers=_WWW_AUTH,
+        )
     if usuario.token_version != payload.tv or usuario.estado != EstadoCuenta.ACTIVO:
         raise AppError(
             401,
