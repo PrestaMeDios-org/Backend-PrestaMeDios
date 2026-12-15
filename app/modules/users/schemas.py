@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     EmailStr,
+    StringConstraints,
     Field,
     field_validator,
     model_validator,
@@ -135,12 +136,33 @@ class UsuarioDetalle(UsuarioPublico):
     aprobado_por_id: int | None = Field(default=None, examples=[1])
     aprobado_en: datetime | None = Field(default=None, examples=["2026-10-07T13:50:00Z"])
     updated_at: datetime = Field(..., examples=["2026-10-07T13:50:00Z"])
+    estado_disciplinario: Literal["verde", "amarillo", "rojo"] | None = Field(
+        default=None,
+        examples=["amarillo"],
+        description=(
+            "Semáforo de USR-09 (SPEC-13 RN-107). Lo calculan el detalle (`GET /users/{id}`) y "
+            "la suspensión por sanción; `null` para quien no es estudiante."
+        ),
+    )
+
+
+Semaforo = Literal["verde", "amarillo", "rojo"]
+
+
+class UsuarioDirectorio(UsuarioResumen):
+    """Ítem del directorio con el semáforo disciplinario (SPEC-13 RN-107)."""
+
+    estado_disciplinario: Semaforo | None = Field(
+        default=None,
+        examples=["verde"],
+        description="Sólo estudiantes; `null` para los demás roles (USR-09).",
+    )
 
 
 class PaginaUsuarios(BaseModel):
     """Envolvente paginada del directorio (D-09)."""
 
-    items: list[UsuarioResumen]
+    items: list[UsuarioDirectorio]
     total: int = Field(..., examples=[1])
     limit: int = Field(..., examples=[20])
     offset: int = Field(..., examples=[0])
@@ -312,3 +334,110 @@ class MensajeResponse(BaseModel):
 
     detail: str = Field(..., examples=[MENSAJE_RECUPERACION_NEUTRO])
 
+
+
+# ── SPEC-13 · Llamados de atención, faltas y suspensión (USR-09) ─────────────
+
+MotivoSancion = Annotated[str, StringConstraints(min_length=1, max_length=500)]
+
+
+class LlamadoCreate(BaseModel):
+    """Registro de un llamado de atención (RN-100)."""
+
+    model_config = _INPUT_CONFIG
+
+    motivo: MotivoSancion = Field(..., examples=["Devolvió la cámara dos días tarde."])
+    orden_id: int | None = Field(
+        default=None, ge=1, examples=[17], description="Orden de `loans` relacionada (D-03)."
+    )
+
+
+class MotivoRequest(BaseModel):
+    """Motivo obligatorio de una anulación (RN-106) o una suspensión decidida (RN-103)."""
+
+    model_config = _INPUT_CONFIG
+
+    motivo: MotivoSancion = Field(..., examples=["Se registró al estudiante equivocado."])
+
+
+class LlamadoPropio(BaseModel):
+    """Llamado visto por el propio estudiante: sin datos de quien lo registró (P6)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(..., examples=[8])
+    motivo: str = Field(..., examples=["Devolvió la cámara dos días tarde."])
+    orden_id: int | None = Field(default=None, examples=[17])
+    estado: Literal["pendiente", "en_falta", "anulado"] = Field(..., examples=["pendiente"])
+    falta_id: int | None = Field(default=None, examples=[None])
+    creado_en: datetime = Field(..., examples=["2026-12-11T14:00:00Z"])
+    anulado_en: datetime | None = Field(default=None, examples=[None])
+    motivo_anulacion: str | None = Field(default=None, examples=[None])
+
+
+class LlamadoResponse(LlamadoPropio):
+    """Llamado en la ficha administrativa."""
+
+    registrado_por_id: int | None = Field(default=None, examples=[3])
+    anulado_por_id: int | None = Field(default=None, examples=[None])
+
+
+class FaltaResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(..., examples=[2])
+    creada_en: datetime = Field(..., examples=["2026-12-11T14:00:00Z"])
+    usada_en_suspension_en: datetime | None = Field(default=None, examples=[None])
+    vigente: bool = Field(..., examples=[True], description="Cuenta para la suspensión (RN-102).")
+
+
+class SuspensionResponse(BaseModel):
+    """Suspensión por sanción, tomada de `usuarios_historial_estado` (D-02)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(..., examples=[31])
+    fecha: datetime = Field(..., examples=["2026-12-11T14:00:00Z"])
+    motivo: str | None = Field(default=None, examples=["Suspensión automática por acumulación de faltas (USR-09)."])
+
+
+class EstadoDisciplinarioResponse(BaseModel):
+    """Resumen de RN-107 con los umbrales vigentes (`sanciones.*`)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    semaforo: Semaforo = Field(..., examples=["amarillo"])
+    llamados_pendientes: int = Field(..., examples=[1])
+    faltas_vigentes: int = Field(..., examples=[0])
+    llamados_por_falta: int = Field(..., examples=[3])
+    faltas_para_suspension: int = Field(..., examples=[2])
+
+
+class DisciplinaPropiaResponse(EstadoDisciplinarioResponse):
+    """`GET /users/me/disciplina` (P6)."""
+
+    suspendido_hasta: datetime | None = Field(default=None, examples=[None])
+    llamados: list[LlamadoPropio]
+    faltas: list[FaltaResponse]
+    suspensiones: list[SuspensionResponse]
+
+
+class DisciplinaResponse(DisciplinaPropiaResponse):
+    """`GET /users/{id}/disciplina` (administradores con jurisdicción)."""
+
+    llamados: list[LlamadoResponse]
+
+
+class ResultadoLlamadoResponse(BaseModel):
+    """Llamado registrado y sus consecuencias (RN-101, RN-104)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    llamado: LlamadoResponse
+    falta_creada: bool = Field(..., examples=[False])
+    suspendido_hasta: datetime | None = Field(
+        default=None,
+        examples=[None],
+        description="Fin de la suspensión automática que disparó este llamado, si la hubo.",
+    )
+    estado_disciplinario: EstadoDisciplinarioResponse
