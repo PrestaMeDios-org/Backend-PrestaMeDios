@@ -2,7 +2,8 @@
 
 Tablas: ``usuarios``, ``usuarios_historial_estado``, ``usuarios_historial_cambios``,
 para USR-02, ``tokens_recuperacion`` e ``intentos_recuperacion`` (SPEC-03 §5.2) y
-``sesiones_cerradas`` (SPEC-12 §5.2); ``llamados_atencion`` y ``faltas`` (USR-09, SPEC-13 §5.2).
+``sesiones_cerradas`` (SPEC-12 §5.2); ``llamados_atencion`` y ``faltas`` (USR-09, SPEC-13 §5.2);
+``delegaciones_superadmin`` (GLO-01, SPEC-13 §6.2).
 No hay borrado físico
 de usuarios: la baja es lógica (``INACTIVO``, RN-17).
 """
@@ -60,6 +61,9 @@ class Usuario(Base):
             "suspendido_hasta IS NULL OR estado = 'SUSPENDIDO'", name="suspension_coherente"
         ),
         CheckConstraint("token_version >= 0", name="token_version_no_negativa"),
+        CheckConstraint(
+            "delegacion_vence_en IS NULL OR rol = 'SUPERADMIN'", name="delegacion_coherente"
+        ),
         Index("ix_usuarios_sede_rol_estado", "sede", "rol", "estado"),
         Index("ix_usuarios_estado_created_at", "estado", "created_at"),
     )
@@ -87,6 +91,9 @@ class Usuario(Base):
         ForeignKey("usuarios.id", ondelete="SET NULL")
     )
     aprobado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SPEC-13 §6.2: copia de `vence_en` mientras el usuario es un Superadministrador delegado,
+    # para que `deps.py` compare el vencimiento sin otra consulta (NFR-29).
+    delegacion_vence_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Foto vigente (USR-03). `use_alter`: ciclo con `archivos.propietario_id`.
     foto_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
@@ -284,3 +291,53 @@ class LlamadoAtencion(Base):
         if self.anulado_en is not None:
             return "anulado"
         return "en_falta" if self.falta_id is not None else "pendiente"
+
+
+class DelegacionSuperadmin(Base):
+    """Delegación temporal del rol de Superadministrador en un Administrador Local (GLO-01).
+
+    Mientras está activa (``finalizada_en`` nulo), el delegado es ``SUPERADMIN`` sin sede en
+    ``usuarios`` (D-08); al terminar vuelve a ``ADMIN_LOCAL`` con ``sede_original`` (RN-114).
+    A lo sumo una activa por delegado y una por titular (D-09).
+    """
+
+    __tablename__ = "delegaciones_superadmin"
+    __table_args__ = (
+        CheckConstraint("vence_en > inicio_en", name="vencimiento_posterior"),
+        CheckConstraint(
+            "(finalizada_en IS NULL AND motivo_fin IS NULL AND finalizada_por_id IS NULL) OR "
+            "(finalizada_en IS NOT NULL AND motivo_fin IN ('VENCIDA', 'REVOCADA', 'CUENTA_INACTIVA'))",
+            name="fin_coherente",
+        ),
+        Index(
+            "uq_delegaciones_superadmin_delegado_activa",
+            "delegado_id",
+            unique=True,
+            postgresql_where=text("finalizada_en IS NULL"),
+        ),
+        Index(
+            "uq_delegaciones_superadmin_delegante_activa",
+            "delegante_id",
+            unique=True,
+            postgresql_where=text("finalizada_en IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
+    delegante_id: Mapped[int] = mapped_column(ForeignKey("usuarios.id", ondelete="RESTRICT"))
+    delegado_id: Mapped[int] = mapped_column(ForeignKey("usuarios.id", ondelete="RESTRICT"))
+    sede_original: Mapped[SedeEnum] = mapped_column(SEDE_ENUM_COMPARTIDO)
+    motivo: Mapped[str | None] = mapped_column(String(300))
+    inicio_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    vence_en: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finalizada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    motivo_fin: Mapped[str | None] = mapped_column(String(20))
+    finalizada_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="RESTRICT")
+    )
+
+    @property
+    def activa(self) -> bool:
+        return self.finalizada_en is None

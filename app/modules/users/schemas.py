@@ -168,13 +168,41 @@ class PaginaUsuarios(BaseModel):
     offset: int = Field(..., examples=[0])
 
 
+class PersonaPublica(BaseModel):
+    """Nombre y apellido de otra persona (P6: sin DNI, email ni teléfono)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(..., examples=[1])
+    nombre: str = Field(..., examples=["Natalia"])
+    apellido: str = Field(..., examples=["Ader"])
+
+
+class DelegacionDeSesion(BaseModel):
+    """Delegación activa del usuario de la sesión, para el aviso del frontend (SPEC-13 §6.3)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    vence_en: datetime = Field(..., examples=["2027-01-31T19:00:00Z"])
+    delegante: PersonaPublica | None
+
+
+class UsuarioSesion(UsuarioPublico):
+    """Perfil de la sesión (``/auth/me`` y respuestas con token)."""
+
+    delegacion: DelegacionDeSesion | None = Field(
+        default=None,
+        description="Sólo si el usuario es Superadministrador por delegación (GLO-01).",
+    )
+
+
 class TokenResponse(BaseModel):
     """Respuesta de login exitoso (§6.6)."""
 
     access_token: str = Field(..., examples=["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."])
     token_type: Literal["bearer"] = "bearer"
     expires_in: int = Field(..., examples=[1800])
-    usuario: UsuarioPublico
+    usuario: UsuarioSesion
 
 
 EstadoDestino = Literal[
@@ -441,3 +469,36 @@ class ResultadoLlamadoResponse(BaseModel):
         description="Fin de la suspensión automática que disparó este llamado, si la hubo.",
     )
     estado_disciplinario: EstadoDisciplinarioResponse
+
+
+# ── SPEC-13 · Delegación temporal del Superadministrador (GLO-01) ────────────
+
+
+class DelegacionCreate(BaseModel):
+    """Delegar el rol de Superadministrador hasta una fecha (RN-112, RN-115)."""
+
+    model_config = _INPUT_CONFIG
+
+    delegado_id: int = Field(..., ge=1, examples=[12])
+    vence_en: AwareDatetime = Field(..., examples=["2027-01-31T19:00:00-03:00"])
+    motivo: Annotated[str, StringConstraints(max_length=300)] | None = Field(
+        default=None, examples=["Vacaciones de enero"]
+    )
+
+
+class DelegacionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(..., examples=[1])
+    delegante: PersonaPublica | None
+    delegado: PersonaPublica | None
+    sede_original: SedeEnum = Field(..., examples=["Ushuaia"])
+    motivo: str | None = Field(default=None, examples=["Vacaciones de enero"])
+    inicio_en: datetime = Field(..., examples=["2027-01-02T12:00:00Z"])
+    vence_en: datetime = Field(..., examples=["2027-01-31T22:00:00Z"])
+    finalizada_en: datetime | None = Field(default=None, examples=[None])
+    motivo_fin: Literal["VENCIDA", "REVOCADA", "CUENTA_INACTIVA"] | None = Field(
+        default=None, examples=[None]
+    )
+    finalizada_por_id: int | None = Field(default=None, examples=[None])
+    activa: bool = Field(..., examples=[True])

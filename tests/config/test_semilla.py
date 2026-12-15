@@ -1,7 +1,7 @@
 """Las copias congeladas de las migraciones coinciden con ``PARAMETROS_SEMILLA``.
 
-SPEC-01 §11.2 (``0005``), SPEC-09 §4.2 (``0017``) y SPEC-13 §4 (``0024``): la semilla con
-la que se crea la base de tests es el resultado de aplicar ``0005``, ``0017`` y ``0024``.
+SPEC-01 §11.2 (``0005``), SPEC-09 §4.2 (``0017``) y SPEC-13 §4 (``0024`` y ``0026``): la semilla con
+la que se crea la base de tests es el resultado de aplicar ``0005``, ``0017``, ``0024`` y ``0026``.
 """
 
 import importlib.util
@@ -26,6 +26,7 @@ def test_semilla_de_migraciones_coincide_con_la_app():
     m0005 = _cargar("0005_users_y_parametros")
     m0017 = _cargar("0017_config_sedes")
     m0024 = _cargar("0024_users_sanciones")
+    m0026 = _cargar("0026_users_delegacion")
 
     esperado = []
     for clave, tipo, valor, descripcion, unidad, vmin, vmax in m0005.PARAMETROS_SEMILLA:
@@ -35,6 +36,7 @@ def test_semilla_de_migraciones_coincide_con_la_app():
         esperado.append((clave, tipo, valor, descripcion, unidad, vmin, vmax, editable))
     esperado += [(*fila, True) for fila in m0017.CLAVES_NUEVAS]
     esperado += [(*fila, True) for fila in m0024.CLAVES_NUEVAS]
+    esperado += [(*fila, True) for fila in m0026.CLAVES_NUEVAS]
 
     app_semilla = [
         (

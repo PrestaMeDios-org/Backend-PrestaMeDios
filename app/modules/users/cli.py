@@ -78,13 +78,21 @@ def _leer_password() -> str:
 
 
 async def _procesar_sanciones(_: argparse.Namespace) -> int:
-    """Suspensiones vencidas → ``ACTIVO`` (RN-105). Un error termina con código ≠ 0 (RN-P07)."""
+    """Suspensiones vencidas → ``ACTIVO`` (RN-105) y delegaciones vencidas (RN-114 c).
+
+    Un error termina con código ≠ 0 (RN-P07).
+    """
+    from app.modules.users.delegacion import procesar_vencimientos_de_delegacion
     from app.modules.users.sanciones import procesar_vencimientos_de_suspension
 
     async with AsyncSessionLocal() as db:
         activadas = await procesar_vencimientos_de_suspension(db)
+        vencidas = await procesar_vencimientos_de_delegacion(db)
         await db.commit()
-    print(f"Sanciones: {activadas} suspensiones vencidas pasaron a ACTIVO.")
+    print(
+        f"Sanciones: {activadas} suspensiones vencidas pasaron a ACTIVO. "
+        f"Delegaciones: {vencidas} vencidas terminaron."
+    )
     return 0
 
 
@@ -126,7 +134,7 @@ def main() -> None:
     crear.add_argument("--telefono", required=True)  # SPEC-09 D-11, RN-86
     sub.add_parser(
         "procesar-sanciones",
-        help="Activa las cuentas cuya suspensión venció (USR-09, SPEC-13 §5.5).",
+        help="Activa las suspensiones vencidas y termina las delegaciones vencidas (SPEC-13).",
     )
     args = parser.parse_args()
     sys.exit(asyncio.run(_main(args)))

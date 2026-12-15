@@ -239,6 +239,9 @@ async def actualizar(
     reglas cruzadas (SPEC-09 RN-79, G-5): dos ediciones del mismo par se esperan, la
     segunda se valida contra lo que confirmó la primera y no hay *deadlock*.
     """
+    if clave.startswith("delegacion.") and actor.delegacion_vence_en is not None:
+        # SPEC-13 RN-116, EC-73: un Superadministrador delegado no edita su propio tope.
+        raise AppError(403, "PERMISO_INSUFICIENTE", "No tenés permisos para realizar esta acción.")
     filas = await db.scalars(
         select(ParametroGlobal)
         .where(ParametroGlobal.clave.in_(_claves_vinculadas(clave)))
