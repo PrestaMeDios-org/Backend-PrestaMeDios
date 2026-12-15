@@ -352,6 +352,10 @@ def _en_jurisdiccion(actor: Usuario, objetivo: Usuario) -> bool:
 
 async def crear_por_admin(db: AsyncSession, actor: Usuario, datos: UsuarioAdminCreate) -> Usuario:
     """Crea la cuenta directamente en ``ACTIVO`` con alcance obligatorio (GLO-01)."""
+    from app.modules.users import delegacion  # import diferido: `delegacion` importa este módulo
+
+    if datos.rol == RolUsuario.SUPERADMIN and delegacion.es_delegado(actor):
+        raise permiso_insuficiente()  # SPEC-13 v1.0.2, RN-116: el delegado no crea titulares
     if await _buscar_por(db, email=datos.email) is not None:
         raise _email_duplicado()
     if await _buscar_por(db, dni=datos.dni) is not None:
@@ -556,6 +560,14 @@ async def editar_por_admin(
         cambia_alcance = nuevo_rol != objetivo.rol or nueva_sede != objetivo.sede
         from app.modules.users import delegacion  # import diferido
 
+        if (
+            delegacion.es_delegado(actor)
+            and objetivo.rol == RolUsuario.SUPERADMIN
+            and objetivo.id != actor.id
+        ):
+            # SPEC-13 v1.0.2, RN-116: con el correo o la contraseña de otro Superadministrador
+            # el delegado entraría con esa cuenta y conservaría el rol al terminar.
+            raise permiso_insuficiente()
         if cambia_alcance and delegacion.es_delegado(objetivo):
             raise AppError(  # SPEC-13 RN-118: primero se revoca la delegación
                 409,

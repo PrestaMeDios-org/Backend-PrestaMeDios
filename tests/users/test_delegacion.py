@@ -320,6 +320,68 @@ class TestLimites:  # RN-116, RN-118
         )
         assert r.status_code == 403
 
+    @pytest.mark.parametrize(
+        "cambio",
+        [
+            {"email": "otro.correo@untdf.edu.ar"},
+            {"password_nueva": "Tomada2026"},
+            {"telefono": "+54 2901 400999"},
+        ],
+        ids=["correo", "contrasena", "telefono"],
+    )
+    async def test_no_edita_los_datos_de_un_titular(  # AC-161, spec v1.0.2
+        self, client, db, delegado, cambio
+    ):
+        # Con el correo o la contraseña de un titular entraría con esa cuenta y conservaría
+        # el rol al terminar la delegación.
+        titular, d = delegado
+        antes = (titular.email, titular.password_hash, titular.telefono)
+        cabecera = await _login(client, d)
+        r = await client.patch(f"/api/v1/users/{titular.id}", json=cambio, headers=cabecera)
+        assert r.status_code == 403 and r.json()["code"] == "PERMISO_INSUFICIENTE"
+        t = await _recargar(db, titular.id)
+        assert (t.email, t.password_hash, t.telefono) == antes
+
+    async def test_no_da_de_alta_un_superadmin(self, client, db, delegado):  # AC-161, v1.0.2
+        _, d = delegado
+        cabecera = await _login(client, d)
+        datos = {
+            "email": "segunda.cuenta@untdf.edu.ar",
+            "password": "Laboratorio1",
+            "nombre": "Nicolás",
+            "apellido": "Admin",
+            "dni": "29111222",
+            "telefono": "+54 2964 400100",
+        }
+        r = await client.post(
+            "/api/v1/users", json={**datos, "rol": "SUPERADMIN", "sede": None}, headers=cabecera
+        )
+        assert r.status_code == 403 and r.json()["code"] == "PERMISO_INSUFICIENTE"
+        assert await db.scalar(select(Usuario).where(Usuario.email == datos["email"])) is None
+        # Las demás altas las sigue haciendo como cualquier Superadministrador.
+        r = await client.post(
+            "/api/v1/users", json={**datos, "rol": "ADMIN_LOCAL", "sede": "Río Grande"},
+            headers=cabecera,
+        )
+        assert r.status_code == 201, r.text
+
+    async def test_si_edita_sus_propios_datos(self, client, delegado):  # RN-116, v1.0.2
+        _, d = delegado
+        cabecera = await _login(client, d)
+        r = await client.patch(
+            f"/api/v1/users/{d.id}", json={"telefono": "+54 2901 400777"}, headers=cabecera
+        )
+        assert r.status_code == 200, r.text
+
+    async def test_el_titular_si_edita_a_otro_titular(self, client, crear_usuario, delegado):
+        titular, _ = delegado  # el límite es sólo del delegado (RN-116)
+        otro = await crear_usuario(R.SUPERADMIN)
+        r = await client.patch(
+            f"/api/v1/users/{otro.id}", json={"telefono": "+54 2901 400888"},
+            headers=auth(titular),
+        )
+        assert r.status_code == 200, r.text
+
     async def test_si_edita_otros_roles(self, client, crear_usuario, delegado):  # RN-116
         _, d = delegado
         alumno = await crear_usuario(R.ESTUDIANTE, RG)
