@@ -1,15 +1,17 @@
 """SPEC-14 Fase A · Anotaciones privadas e internas (GLO-05).
 
-AC-169…AC-178; RN-120…RN-127; EC-77. AC-179 (migración ``0027``) lo cubre
+AC-169…AC-178; RN-120…RN-127; EC-75…EC-77. AC-179 (migración ``0027``) lo cubre
 ``tests/test_migraciones.py``.
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from app.core.enums import RolUsuario, SedeEnum
-from tests.conftest import auth
+from app.modules.users.models import Usuario
+from tests.conftest import PASSWORD, auth
 
 pytestmark = pytest.mark.integracion
 
@@ -33,6 +35,13 @@ async def _crear(client, actor, **extra) -> dict:
     r = await client.post(NOTAS, json=_nota(**extra), headers=auth(actor))
     assert r.status_code == 201, r.text
     return r.json()
+
+
+async def _login(client, usuario) -> dict[str, str]:
+    """Token real: el de ``auth`` no ve el cambio de rol de una delegación."""
+    r = await client.post("/api/v1/auth/login", json={"email": usuario.email, "password": PASSWORD})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
 async def _ids(client, actor, **params) -> list[int]:
@@ -236,6 +245,12 @@ class TestBusqueda:  # A3, A4
         r = await client.get(NOTAS, params={"limit": 2, "offset": 2}, headers=auth(ush1))
         assert [n["id"] for n in r.json()["items"]] == [a["id"]]
 
+    @pytest.mark.parametrize("etiqueta", ["#", "x" * 31])
+    async def test_etiqueta_invalida_en_el_filtro(self, client, admins, etiqueta):  # AC-176
+        ush1, *_ = admins
+        r = await client.get(NOTAS, params={"etiqueta": etiqueta}, headers=auth(ush1))
+        assert r.status_code == 422 and r.json()["code"] == "VALIDACION"
+
     async def test_etiquetas_visibles(self, client, admins):  # AC-177, P6
         ush1, ush2, rg, _ = admins
         await _crear(client, ush1, etiquetas=["equipos", "taller"])
@@ -249,6 +264,54 @@ class TestBusqueda:  # A3, A4
             {"etiqueta": "equipos", "cantidad": 2},
             {"etiqueta": "taller", "cantidad": 1},
         ]
+
+
+class TestCambiosDeRol:  # EC-75, EC-76, RN-127
+    async def test_delegado_ve_ambas_sedes_mientras_dura(self, client, admins):  # EC-75
+        ush1, _, rg, sa = admins
+        de_rg = await _crear(client, rg)
+        mia = await _crear(client, ush1, visibilidad="PERSONAL")
+
+        r = await client.post(
+            "/api/v1/users/delegaciones",
+            json={
+                "delegado_id": ush1.id,
+                "vence_en": (datetime.now(UTC) + timedelta(days=7)).isoformat(),
+            },
+            headers=auth(sa),
+        )
+        assert r.status_code == 201, r.text
+        delegacion_id = r.json()["id"]
+        delegado = await _login(client, ush1)
+        r = await client.get(NOTAS, headers=delegado)
+        ids = [n["id"] for n in r.json()["items"]]
+        assert de_rg["id"] in ids and mia["id"] in ids
+
+        r = await client.post(
+            f"/api/v1/users/delegaciones/{delegacion_id}/revocacion", headers=auth(sa)
+        )
+        assert r.status_code == 200, r.text
+        local = await _login(client, ush1)
+        r = await client.get(NOTAS, headers=local)
+        ids = [n["id"] for n in r.json()["items"]]
+        assert de_rg["id"] not in ids and mia["id"] in ids
+
+    async def test_autor_que_deja_de_ser_admin(self, client, db, admins):  # EC-76, RN-127
+        ush1, ush2, _, sa = admins
+        del_equipo = await _crear(client, ush1)
+        personal = await _crear(client, ush1, visibilidad="PERSONAL")
+
+        autor = await db.get(Usuario, ush1.id)
+        autor.rol = R.DOCENTE
+        await db.commit()
+
+        r = await client.get(NOTAS, headers=auth(ush2))
+        (nota,) = [n for n in r.json()["items"] if n["id"] == del_equipo["id"]]
+        assert nota["autor"]["id"] == ush1.id
+        assert (await client.get(NOTAS, headers=auth(autor))).status_code == 403
+        for otro in (ush2, sa):
+            r = await client.get(f"{NOTAS}/{personal['id']}", headers=auth(otro))
+            assert r.status_code == 404
 
 
 class TestPermisos:  # RN-120

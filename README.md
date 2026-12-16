@@ -250,15 +250,15 @@ Resumen; el detalle de cada contrato, ejemplo y código de error está en `/docs
 | | `GET /api/v1/users/{id}/disciplina` | Historial disciplinario y semáforo (administradores) |
 | | `GET /api/v1/users/me/disciplina` | Mi historial disciplinario |
 | | `GET /api/v1/users/disciplina/semaforos?ids=…` | Semáforo de hasta 100 estudiantes de la sede (docentes y administradores) |
+| | `POST /api/v1/users/delegaciones` | Delegar el rol de Superadministrador en un Administrador Local hasta una fecha (titular) |
+| | `POST /api/v1/users/delegaciones/{id}/revocacion` | Revocar una delegación (titular) |
+| | `GET /api/v1/users/delegaciones` | Delegaciones activas y pasadas (Superadministrador) |
+| | `DELETE /api/v1/users/{id}/foto` | Quitar la foto de una cuenta (el `ADMIN_LOCAL`, sólo de estudiantes y docentes de su sede) |
 | Anotaciones | `GET /api/v1/notes/notas` | Mis notas y las del equipo de mi sede, con búsqueda, etiqueta, visibilidad, "mías" y archivadas |
 | | `POST /api/v1/notes/notas` | Crear una nota personal o del equipo |
 | | `GET`, `PATCH /api/v1/notes/notas/{id}` | Ver o editar (sólo el autor, con `version`) |
 | | `POST`, `DELETE /api/v1/notes/notas/{id}/archivo` | Archivar o desarchivar |
 | | `GET /api/v1/notes/etiquetas` | Etiquetas usadas en las notas visibles, para el autocompletado |
-| | `POST /api/v1/users/delegaciones` | Delegar el rol de Superadministrador en un Administrador Local hasta una fecha (titular) |
-| | `POST /api/v1/users/delegaciones/{id}/revocacion` | Revocar una delegación (titular) |
-| | `GET /api/v1/users/delegaciones` | Delegaciones activas y pasadas (Superadministrador) |
-| | `DELETE /api/v1/users/{id}/foto` | Quitar la foto de una cuenta (el `ADMIN_LOCAL`, sólo de estudiantes y docentes de su sede) |
 | Archivos | `POST /api/v1/files/archivos` | Subir el PDF de aval (estudiantes y docentes; multipart: `archivo` y `proposito=AVAL_PRESTAMO`). Queda sin vincular hasta que `loans` lo asocia a la orden |
 | | `GET /api/v1/files/archivos/{id}/contenido` | Descargar un archivo; `404` si no corresponde verlo |
 | Configuración | `GET /api/v1/config/parametros[/{clave}]` | Parámetros operativos |

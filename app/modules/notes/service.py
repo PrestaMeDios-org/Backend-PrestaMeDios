@@ -128,7 +128,10 @@ def _filtrar(stmt: Select, actor: Usuario, f: FiltrosNotas) -> Select:
             or_(Nota.titulo.ilike(patron, escape="\\"), Nota.contenido.ilike(patron, escape="\\"))
         )
     if f.etiqueta:
-        (etiqueta,) = normalizar_etiquetas([f.etiqueta])
+        try:
+            (etiqueta,) = normalizar_etiquetas([f.etiqueta])
+        except ValueError as exc:  # "#" o más de 30 caracteres: 422, no 500
+            raise AppError(422, "VALIDACION", str(exc)) from exc
         stmt = stmt.where(Nota.etiquetas.contains([etiqueta]))
     if f.visibilidad is not None:
         stmt = stmt.where(Nota.visibilidad == f.visibilidad)

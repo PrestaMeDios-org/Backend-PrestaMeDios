@@ -45,6 +45,7 @@ from app.modules.files import models as _files_models  # noqa: E402, F401
 from app.modules.inventory import models as _inventory_models  # noqa: E402, F401
 from app.modules.loans import models as _loans_models  # noqa: E402, F401
 from app.modules.notifications import models as _notifications_models  # noqa: E402, F401
+from app.modules.notes import models as _notes_models  # noqa: E402, F401  SPEC-14
 from app.modules.spaces import models as _spaces_models  # noqa: E402, F401
 from app.modules.users.models import Usuario  # noqa: E402
 
