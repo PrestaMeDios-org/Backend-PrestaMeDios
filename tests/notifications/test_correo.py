@@ -1,6 +1,7 @@
 """SPEC-06 Fase C · Bandeja de salida del correo (§6.4.3) — NTF-30…NTF-33 y NTF-36.
 
-`users.emails_por_ids` (C-N08) todavía no existe: se simula con el contrato de §6.4.5.
+`users.emails_por_ids` (C-N08) se simula con el contrato de §6.4.5 para controlar los
+destinatarios; la función real se prueba en `tests/users/test_emails_por_ids.py`.
 El transporte es el backend ``memoria`` (``tests/conftest.py``): no sale ningún correo real.
 """
 
@@ -15,6 +16,7 @@ from app.modules.notifications import cli, correo, dependencias
 from app.modules.notifications.correo import MAX_INTENTOS, SIN_DESTINATARIO, enviar_correos_pendientes
 from app.modules.notifications.enums import TipoNotificacion
 from app.modules.notifications.models import Notificacion
+from app.modules.users import service as users_service
 
 pytestmark = pytest.mark.integracion
 
@@ -153,7 +155,11 @@ async def test_destinatarios_segun_el_estado_de_la_cuenta(db, crear_usuario, not
 # ── NTF-36 · Dependencia pendiente (C-N08) ───────────────────────────────────
 
 
-async def test_sin_la_funcion_de_users_falla_claro_y_no_toca_nada(db, crear_usuario, notificar):  # NTF-36
+async def test_sin_la_funcion_de_users_falla_claro_y_no_toca_nada(
+    db, crear_usuario, notificar, monkeypatch
+):  # NTF-36
+    # `users.emails_por_ids` ya existe (C-N08): se quita para simular que falta.
+    monkeypatch.delattr(users_service, "emails_por_ids")
     u = await crear_usuario(RolUsuario.ESTUDIANTE)
     n = (await notificar(u, T.ORDEN_APROBADA, por_correo=True)).id
     with pytest.raises(dependencias.DependenciaPendiente, match="emails_por_ids"):

@@ -941,7 +941,7 @@ async def cerrar_sesiones(db: AsyncSession, sesion: SesionActual) -> Sesion:
 
 # ── API pública para otros módulos (SPEC-03 §4, P3.3) ────────────────────────
 #
-# Lo que está debajo de esta línea es contrato: `spaces` y `loans` lo importan.
+# Lo que está debajo de esta línea es contrato: `spaces`, `loans` y `notifications` lo importan.
 # El resto de este archivo es interno de `users`.
 
 
@@ -982,5 +982,43 @@ async def datos_publicos_por_ids(
     )
     return {
         fila.id: DatosPublicosUsuario(id=fila.id, nombre=fila.nombre, apellido=fila.apellido)
+        for fila in filas
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class DestinatarioCorreo:
+    """Email y estado de una cuenta, para avisarle por correo (C-N08 de SPEC-06)."""
+
+    id: int
+    email: str
+    estado: EstadoCuenta
+
+
+async def emails_por_ids(db: AsyncSession, ids: Iterable[int]) -> dict[int, DestinatarioCorreo]:
+    """Email y estado por lote de ids, para el correo de los avisos (C-N08, SPEC-06 §6.4.5).
+
+    Función pública (P3.3) para `notifications`, que no lee la tabla `usuarios` (D-N13).
+    El email es un dato personal (P6): sólo se usa para **enviar** correos, nunca para
+    mostrarlo en una pantalla ni devolverlo por la API.
+
+    - No filtra por estado: devuelve el ``estado`` y decide quien llama. `notifications`
+      no envía a cuentas ``INACTIVO`` y sí a ``SUSPENDIDO`` (RN-N19, D-N14).
+    - Los ids repetidos se consultan una sola vez; una entrada vacía devuelve ``{}`` sin
+      consultar la base; los inexistentes se omiten (§6.4.5).
+    - Una sola consulta que selecciona sólo ``id``, ``email`` y ``estado``, con los ids en
+      un único parámetro arreglo; no carga la entidad ``Usuario``.
+    - No hace ``commit``, ``rollback`` ni ``flush``: la transacción es de quien llama.
+    """
+    unicos = list(set(ids))
+    if not unicos:
+        return {}
+    filas = await db.execute(
+        select(Usuario.id, Usuario.email, Usuario.estado).where(
+            Usuario.id == any_(bindparam("ids", unicos, type_=ARRAY(Integer)))
+        )
+    )
+    return {
+        fila.id: DestinatarioCorreo(id=fila.id, email=fila.email, estado=fila.estado)
         for fila in filas
     }
