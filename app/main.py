@@ -22,6 +22,7 @@ from app.modules.config.router import router as config_router
 from app.modules.files.router import router as files_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.loans.router import router as loans_router
+from app.modules.notes.router import router as notes_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.portada import router as portada_router
 from app.modules.spaces.router import router as spaces_router
@@ -78,6 +79,12 @@ app.include_router(
     users_router,
     prefix="/api/v1/users",
     tags=["Usuarios"],
+)
+
+app.include_router(
+    notes_router,
+    prefix="/api/v1/notes",
+    tags=["Anotaciones"],
 )
 
 app.include_router(
