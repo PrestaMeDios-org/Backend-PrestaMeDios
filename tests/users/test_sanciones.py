@@ -179,7 +179,7 @@ class TestSuspensionAutomatica:  # RN-104
         body = r.json()
         assert body["falta_creada"] is True
         hasta = datetime.fromisoformat(body["suspendido_hasta"])
-        assert timedelta(days=7) - timedelta(minutes=1) < hasta - antes < timedelta(days=7, minutes=1)
+        assert timedelta(days=30) - timedelta(minutes=1) < hasta - antes < timedelta(days=30, minutes=1)
         assert body["estado_disciplinario"]["semaforo"] == "rojo"
         assert body["estado_disciplinario"]["faltas_vigentes"] == 0  # usadas (Q-04)
 
@@ -243,7 +243,7 @@ class TestSuspensionDecidida:  # RN-103
         assert r.status_code == 200, r.text
         assert r.json()["estado"] == "SUSPENDIDO"
         hasta = datetime.fromisoformat(r.json()["suspendido_hasta"])
-        assert timedelta(days=7) - timedelta(minutes=1) < hasta - antes < timedelta(days=7, minutes=1)
+        assert timedelta(days=30) - timedelta(minutes=1) < hasta - antes < timedelta(days=30, minutes=1)
         r = await client.get("/api/v1/auth/me", headers=token_alumno)
         assert r.status_code == 401 and r.json()["code"] == "TOKEN_REVOCADO"
         assert (await _avisos(db, alumno.id))[-1] == "SANCION_SUSPENSION"

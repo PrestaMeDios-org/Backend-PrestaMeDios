@@ -188,7 +188,7 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
     {
         "clave": "sanciones.dias_suspension",
         "tipo": "ENTERO",
-        "valor": 7,
+        "valor": 30,
         "descripcion": "Duración de una suspensión por sanción, decidida o automática (USR-09).",
         "unidad": "días",
         "valor_min": 1,

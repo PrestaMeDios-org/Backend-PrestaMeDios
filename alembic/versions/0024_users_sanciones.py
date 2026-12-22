@@ -34,7 +34,7 @@ CLAVES_NUEVAS = [
     ("sanciones.faltas_para_suspension", "ENTERO", 2,
      "Faltas vigentes que suspenden la cuenta automáticamente (USR-09, ADR-022 d).",
      "faltas", 1, 10),
-    ("sanciones.dias_suspension", "ENTERO", 7,
+    ("sanciones.dias_suspension", "ENTERO", 30,
      "Duración de una suspensión por sanción, decidida o automática (USR-09).",
      "días", 1, 180),
     ("sanciones.vigencia_faltas_dias", "ENTERO", 0,
