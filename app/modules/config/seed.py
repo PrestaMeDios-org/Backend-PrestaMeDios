@@ -207,7 +207,7 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
     {
         "clave": "delegacion.max_dias",
         "tipo": "ENTERO",
-        "valor": 60,
+        "valor": 90,
         "descripcion": "Duración máxima de una delegación del rol de Superadministrador (GLO-01).",
         "unidad": "días",
         "valor_min": 1,

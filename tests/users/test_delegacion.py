@@ -130,7 +130,7 @@ class TestDelegar:  # RN-112, RN-113, RN-115
         r = await _delegar(client, titular, 99999)
         assert r.status_code == 422 and r.json()["code"] == "DELEGADO_INVALIDO"
 
-    @pytest.mark.parametrize("dias", [-1, 61])
+    @pytest.mark.parametrize("dias", [-1, 91])
     async def test_duracion_invalida(self, client, partes, dias):  # AC-157
         titular, local = partes
         r = await _delegar(client, titular, local.id, dias=dias)
@@ -138,9 +138,9 @@ class TestDelegar:  # RN-112, RN-113, RN-115
 
     async def test_tope_configurable(self, client, db, partes):  # RN-115, GLO-03
         titular, local = partes
-        (await db.get(ParametroGlobal, "delegacion.max_dias")).valor = 90
+        (await db.get(ParametroGlobal, "delegacion.max_dias")).valor = 120
         await db.commit()
-        assert (await _delegar(client, titular, local.id, dias=80)).status_code == 201
+        assert (await _delegar(client, titular, local.id, dias=110)).status_code == 201
 
     async def test_solo_superadmin(self, client, crear_usuario, partes):
         _, local = partes
