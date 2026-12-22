@@ -910,6 +910,16 @@ def _emitir_token(usuario: Usuario, *, auth_time: int) -> Sesion:
     return Sesion(usuario=usuario, access_token=token, expires_in=expires_in)
 
 
+def _exigir_dentro_del_tope(sesion: SesionActual) -> None:
+    """``401 TOKEN_SESION_MAXIMA`` si pasaron ``JWT_SESION_MAX_HORAS`` desde ``auth_time`` (RN-66).
+
+    Lo llama todo lo que emite un token nuevo sin volver a pedir la contraseña.
+    """
+    tope = get_settings().jwt_sesion_max_horas * 3600
+    if datetime.now(UTC).timestamp() - sesion.auth_time > tope:
+        raise _sesion_maxima()
+
+
 def renovar_sesion(sesion: SesionActual) -> Sesion:
     """Cambia un access token vigente por otro nuevo (D-13, RN-65…RN-68).
 
@@ -919,9 +929,7 @@ def renovar_sesion(sesion: SesionActual) -> Sesion:
     ``auth_time`` responde ``401 TOKEN_SESION_MAXIMA`` (RN-66). El token anterior no se
     revoca: vence solo.
     """
-    tope = get_settings().jwt_sesion_max_horas * 3600
-    if datetime.now(UTC).timestamp() - sesion.auth_time > tope:
-        raise _sesion_maxima()
+    _exigir_dentro_del_tope(sesion)
     return _emitir_token(sesion.usuario, auth_time=sesion.auth_time)
 
 
@@ -930,8 +938,10 @@ async def cerrar_sesiones(db: AsyncSession, sesion: SesionActual) -> Sesion:
 
     Incrementa ``token_version`` (RN-08: todos los tokens emitidos dejan de valer) y
     devuelve uno nuevo para la pestaña actual. Conserva ``auth_time``: no es un inicio de
-    sesión nuevo, así que no estira el tope de RN-66.
+    sesión nuevo, así que no estira el tope de RN-66. Pasado ese tope responde
+    ``401 TOKEN_SESION_MAXIMA``, como la renovación, y no cierra nada.
     """
+    _exigir_dentro_del_tope(sesion)
     usuario = await _bloquear(db, sesion.usuario.id)
     usuario.token_version += 1
     await db.commit()
