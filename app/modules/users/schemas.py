@@ -352,8 +352,19 @@ class LlamadoCreate(BaseModel):
     )
 
 
+class FaltaCreate(BaseModel):
+    """Registro de una falta directa por rotura o pérdida de un equipo (RN-137)."""
+
+    model_config = _INPUT_CONFIG
+
+    motivo: MotivoSancion = Field(..., examples=["Devolvió el lente con el vidrio roto."])
+    orden_id: int | None = Field(
+        default=None, ge=1, examples=[17], description="Orden de `loans` relacionada (D-03)."
+    )
+
+
 class MotivoRequest(BaseModel):
-    """Motivo obligatorio de una anulación (RN-106) o una suspensión decidida (RN-103)."""
+    """Motivo obligatorio de una anulación (RN-106, RN-138) o una suspensión decidida (RN-103)."""
 
     model_config = _INPUT_CONFIG
 
@@ -382,13 +393,34 @@ class LlamadoResponse(LlamadoPropio):
     anulado_por_id: int | None = Field(default=None, examples=[None])
 
 
-class FaltaResponse(BaseModel):
+class FaltaPropia(BaseModel):
+    """Falta vista por el propio estudiante: sin datos de quien la registró (P6)."""
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(..., examples=[2])
     creada_en: datetime = Field(..., examples=["2026-12-11T14:00:00Z"])
     usada_en_suspension_en: datetime | None = Field(default=None, examples=[None])
-    vigente: bool = Field(..., examples=[True], description="Cuenta para la suspensión (RN-102).")
+    motivo: str | None = Field(
+        default=None,
+        examples=["Devolvió el lente con el vidrio roto."],
+        description="Sólo en una falta directa (RN-137); `null` si la formaron llamados.",
+    )
+    orden_id: int | None = Field(default=None, examples=[17])
+    anulada_en: datetime | None = Field(default=None, examples=[None])
+    motivo_anulacion: str | None = Field(default=None, examples=[None])
+    vigente: bool = Field(
+        ...,
+        examples=[True],
+        description="Cuenta para la suspensión: sin usar, sin anular y del año en curso (RN-102).",
+    )
+
+
+class FaltaResponse(FaltaPropia):
+    """Falta en la ficha administrativa."""
+
+    registrado_por_id: int | None = Field(default=None, examples=[3])
+    anulada_por_id: int | None = Field(default=None, examples=[None])
 
 
 class SuspensionResponse(BaseModel):
@@ -418,7 +450,7 @@ class DisciplinaPropiaResponse(EstadoDisciplinarioResponse):
 
     suspendido_hasta: datetime | None = Field(default=None, examples=[None])
     llamados: list[LlamadoPropio]
-    faltas: list[FaltaResponse]
+    faltas: list[FaltaPropia]
     suspensiones: list[SuspensionResponse]
 
 
@@ -426,6 +458,21 @@ class DisciplinaResponse(DisciplinaPropiaResponse):
     """`GET /users/{id}/disciplina` (administradores con jurisdicción)."""
 
     llamados: list[LlamadoResponse]
+    faltas: list[FaltaResponse]
+
+
+class ResultadoFaltaResponse(BaseModel):
+    """Falta directa registrada y sus consecuencias (RN-137, RN-104)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    falta: FaltaResponse
+    suspendido_hasta: datetime | None = Field(
+        default=None,
+        examples=[None],
+        description="Fin de la suspensión automática que disparó esta falta, si la hubo.",
+    )
+    estado_disciplinario: EstadoDisciplinarioResponse
 
 
 class ResultadoLlamadoResponse(BaseModel):

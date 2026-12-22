@@ -39,9 +39,12 @@ from app.modules.users.schemas import (
     DisciplinaPropiaResponse,
     DisciplinaResponse,
     EstadoDisciplinarioResponse,
+    FaltaCreate,
+    FaltaResponse,
     LlamadoCreate,
     LlamadoResponse,
     MotivoRequest,
+    ResultadoFaltaResponse,
     ResultadoLlamadoResponse,
     Semaforo,
     UsuarioDirectorio,
@@ -470,6 +473,52 @@ async def anular_llamado(
     """Un llamado que ya forma parte de una falta no se anula: ``409 LLAMADO_NO_ANULABLE``
     (USR-09, RN-106, D-06)."""
     return await sanciones.anular_llamado(db, actor, usuario_id, llamado_id, payload.motivo)
+
+
+@users_router.post(
+    "/{usuario_id}/faltas",
+    response_model=ResultadoFaltaResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Registrar una falta directa por rotura o pérdida",
+    responses=error_responses(401, 403, 404, 422),
+)
+async def registrar_falta(
+    usuario_id: int,
+    payload: FaltaCreate,
+    actor: Usuario = Depends(_solo_admins),
+    db: AsyncSession = Depends(get_db),
+) -> ResultadoFaltaResponse:
+    """Falta sin llamados previos a un estudiante de la jurisdicción del actor (USR-09, RN-137).
+
+    No toca los llamados pendientes. Al llegar a ``sanciones.faltas_para_suspension`` faltas
+    vigentes la cuenta se suspende sola (RN-104). Se avisa al estudiante (RN-110).
+    """
+    resultado = await sanciones.registrar_falta(
+        db, actor, usuario_id, motivo=payload.motivo, orden_id=payload.orden_id
+    )
+    return ResultadoFaltaResponse(
+        falta=FaltaResponse.model_validate(resultado.falta),
+        suspendido_hasta=resultado.suspendido_hasta,
+        estado_disciplinario=EstadoDisciplinarioResponse.model_validate(resultado.estado),
+    )
+
+
+@users_router.patch(
+    "/{usuario_id}/faltas/{falta_id}/anulacion",
+    response_model=FaltaResponse,
+    summary="Anular una falta directa vigente",
+    responses=error_responses(401, 403, 404, 409, 422),
+)
+async def anular_falta(
+    usuario_id: int,
+    falta_id: int,
+    payload: MotivoRequest,
+    actor: Usuario = Depends(_solo_admins),
+    db: AsyncSession = Depends(get_db),
+) -> sanciones.VistaFalta:
+    """Una falta usada en una suspensión, ya anulada o formada por llamados no se anula:
+    ``409 FALTA_NO_ANULABLE`` (USR-09, RN-138, D-16)."""
+    return await sanciones.anular_falta(db, actor, usuario_id, falta_id, payload.motivo)
 
 
 @users_router.post(

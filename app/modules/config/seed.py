@@ -194,13 +194,4 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
         "valor_min": 1,
         "valor_max": 180,
     },
-    {
-        "clave": "sanciones.vigencia_faltas_dias",
-        "tipo": "ENTERO",
-        "valor": 0,
-        "descripcion": "Días que una falta cuenta para la suspensión automática; 0: no vencen (USR-09).",
-        "unidad": "días",
-        "valor_min": 0,
-        "valor_max": 730,
-    },
 ]

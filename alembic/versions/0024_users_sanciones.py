@@ -2,7 +2,7 @@
 
 - ``faltas`` y ``llamados_atencion`` (USR-09): ``ON DELETE RESTRICT`` hacia ``usuarios``
   (RN-111), ``CHECK`` de coherencia de la anulación e índices parciales de pendientes y
-  vigentes.
+  vigentes. Una falta con ``motivo`` es directa (rotura o pérdida, RN-137).
 - ``usuarios_historial_estado.origen``: ``'USR-09'`` en las suspensiones por sanción (D-02).
 - Claves ``sanciones.*`` en ``parametros_globales`` (GLO-03, RN-108).
 
@@ -37,9 +37,6 @@ CLAVES_NUEVAS = [
     ("sanciones.dias_suspension", "ENTERO", 30,
      "Duración de una suspensión por sanción, decidida o automática (USR-09).",
      "días", 1, 180),
-    ("sanciones.vigencia_faltas_dias", "ENTERO", 0,
-     "Días que una falta cuenta para la suspensión automática; 0: no vencen (USR-09).",
-     "días", 0, 730),
 ]
 
 CHECKS: tuple[tuple[str, str, str], ...] = (
@@ -57,6 +54,23 @@ CHECKS: tuple[tuple[str, str, str], ...] = (
         "anulado_en IS NULL OR falta_id IS NULL",
     ),
     (
+        "faltas",
+        "ck_faltas_motivo_no_vacio",
+        "motivo IS NULL OR length(btrim(motivo)) > 0",
+    ),
+    (
+        "faltas",
+        "ck_faltas_anulacion_coherente",
+        "(anulada_en IS NULL AND anulada_por_id IS NULL AND motivo_anulacion IS NULL) OR "
+        "(anulada_en IS NOT NULL AND anulada_por_id IS NOT NULL "
+        "AND motivo_anulacion IS NOT NULL)",
+    ),
+    (
+        "faltas",
+        "ck_faltas_anulada_directa_sin_usar",
+        "anulada_en IS NULL OR (motivo IS NOT NULL AND usada_en_suspension_en IS NULL)",
+    ),
+    (
         "usuarios_historial_estado",
         "ck_usuarios_historial_estado_origen_valido",
         "origen IS NULL OR origen = 'USR-09'",
@@ -70,6 +84,12 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), sa.Identity(always=False), nullable=False),
         sa.Column("usuario_id", sa.Integer(), nullable=False),
         sa.Column("usada_en_suspension_en", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("motivo", sa.String(500), nullable=True),
+        sa.Column("orden_id", sa.Integer(), nullable=True),
+        sa.Column("registrado_por_id", sa.Integer(), nullable=True),
+        sa.Column("anulada_en", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("anulada_por_id", sa.Integer(), nullable=True),
+        sa.Column("motivo_anulacion", sa.String(500), nullable=True),
         sa.Column(
             "creada_en", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
         ),
@@ -78,11 +98,19 @@ def upgrade() -> None:
             ["usuario_id"], ["usuarios.id"],
             name="fk_faltas_usuario_id_usuarios", ondelete="RESTRICT",
         ),
+        sa.ForeignKeyConstraint(
+            ["registrado_por_id"], ["usuarios.id"],
+            name="fk_faltas_registrado_por_id_usuarios", ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["anulada_por_id"], ["usuarios.id"],
+            name="fk_faltas_anulada_por_id_usuarios", ondelete="SET NULL",
+        ),
     )
     op.create_index("ix_faltas_usuario_id", "faltas", ["usuario_id"])
     op.create_index(
         "ix_faltas_vigentes", "faltas", ["usuario_id"],
-        postgresql_where=sa.text("usada_en_suspension_en IS NULL"),
+        postgresql_where=sa.text("usada_en_suspension_en IS NULL AND anulada_en IS NULL"),
     )
 
     op.create_table(
