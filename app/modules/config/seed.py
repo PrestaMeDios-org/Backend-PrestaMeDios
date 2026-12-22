@@ -188,20 +188,11 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
     {
         "clave": "sanciones.dias_suspension",
         "tipo": "ENTERO",
-        "valor": 7,
+        "valor": 30,
         "descripcion": "Duración de una suspensión por sanción, decidida o automática (USR-09).",
         "unidad": "días",
         "valor_min": 1,
         "valor_max": 180,
-    },
-    {
-        "clave": "sanciones.vigencia_faltas_dias",
-        "tipo": "ENTERO",
-        "valor": 0,
-        "descripcion": "Días que una falta cuenta para la suspensión automática; 0: no vencen (USR-09).",
-        "unidad": "días",
-        "valor_min": 0,
-        "valor_max": 730,
     },
     # ── SPEC-13 · delegación del Superadministrador (GLO-01, GLO-03) ──
     {

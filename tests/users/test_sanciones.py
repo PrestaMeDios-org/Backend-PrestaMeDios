@@ -1,6 +1,7 @@
 """SPEC-13 Fase A · Llamados de atención, faltas y suspensión automática (USR-09).
 
-AC-138…AC-153; RN-100…RN-111; EC-67, EC-68, EC-70. AC-154 (migración ``0024``) lo cubre
+AC-138…AC-153 y AC-191…AC-196; RN-100…RN-111, RN-137 y RN-138; EC-67…EC-70 y EC-81…EC-83.
+El cambio de año se prueba fijando ``sanciones._ahora``. AC-154 (migración ``0024``) lo cubre
 ``tests/test_migraciones.py``. Las notificaciones se verifican leyendo la tabla
 ``notificaciones``, sin importar nada privado de ``notifications``.
 """
@@ -10,13 +11,19 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.enums import EstadoCuenta, RolUsuario, SedeEnum
+from app.core.settings import ZONA_HORARIA_LAB
 from app.modules.config.models import ParametroGlobal
 from app.modules.notifications.models import Notificacion
 from app.modules.users import sanciones
 from app.modules.users.models import Falta, LlamadoAtencion, UsuarioHistorialEstado
-from app.modules.users.service import registrar_llamado_de_atencion, semaforos_por_ids
+from app.modules.users.service import (
+    registrar_falta_directa,
+    registrar_llamado_de_atencion,
+    semaforos_por_ids,
+)
 from tests.conftest import auth
 
 pytestmark = pytest.mark.integracion
@@ -41,6 +48,35 @@ async def _llamar_n(client, actor, uid, n: int):
     return r
 
 
+async def _romper(client, actor, uid, motivo="Devolvió el lente roto.", **extra):
+    """Falta directa por rotura o pérdida (RN-137)."""
+    return await client.post(
+        f"{BASE}/{uid}/faltas", json={"motivo": motivo, **extra}, headers=auth(actor)
+    )
+
+
+async def _anular_falta(client, actor, uid, falta_id, motivo="Era de otro estudiante."):
+    return await client.patch(
+        f"{BASE}/{uid}/faltas/{falta_id}/anulacion", json={"motivo": motivo}, headers=auth(actor)
+    )
+
+
+async def _suspender(client, actor, uid):
+    return await client.post(
+        f"{BASE}/{uid}/sanciones/suspender", json={"motivo": "Reincidencia"}, headers=auth(actor)
+    )
+
+
+async def _disciplina(client, actor, uid) -> dict:
+    r = await client.get(f"{BASE}/{uid}/disciplina", headers=auth(actor))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _lab(anio: int, mes: int, dia: int, hora: int = 0, minuto: int = 0) -> datetime:
+    return datetime(anio, mes, dia, hora, minuto, tzinfo=ZONA_HORARIA_LAB)
+
+
 async def _fijar(db, clave: str, valor: int) -> None:
     (await db.get(ParametroGlobal, clave)).valor = valor
     await db.commit()
@@ -55,6 +91,16 @@ async def _avisos(db, uid: int) -> list[str]:
 
 async def _contar(db, modelo, **filtro) -> int:
     return await db.scalar(select(func.count()).select_from(modelo).filter_by(**filtro))
+
+
+@pytest.fixture
+def reloj(monkeypatch):
+    """Fija la hora con la que ``sanciones`` crea y cuenta las faltas (RN-102)."""
+
+    def _fijar_hora(momento: datetime) -> None:
+        monkeypatch.setattr(sanciones, "_ahora", lambda: momento.astimezone(UTC))
+
+    return _fijar_hora
 
 
 @pytest.fixture
@@ -179,7 +225,7 @@ class TestSuspensionAutomatica:  # RN-104
         body = r.json()
         assert body["falta_creada"] is True
         hasta = datetime.fromisoformat(body["suspendido_hasta"])
-        assert timedelta(days=7) - timedelta(minutes=1) < hasta - antes < timedelta(days=7, minutes=1)
+        assert timedelta(days=30) - timedelta(minutes=1) < hasta - antes < timedelta(days=30, minutes=1)
         assert body["estado_disciplinario"]["semaforo"] == "rojo"
         assert body["estado_disciplinario"]["faltas_vigentes"] == 0  # usadas (Q-04)
 
@@ -210,21 +256,290 @@ class TestSuspensionAutomatica:  # RN-104
         assert alumno.suspendido_hasta == hasta
         assert await _contar(db, Falta) == 4
 
-    async def test_faltas_vencidas_no_cuentan(self, client, db, escenario):  # AC-153, RN-102
+
+class TestAnioCalendario:  # RN-102, D-14
+    async def test_la_falta_del_31_12_no_cuenta_el_01_01(  # AC-153
+        self, client, db, escenario, reloj
+    ):
         admin, alumno = escenario
-        await _fijar(db, "sanciones.vigencia_faltas_dias", 30)
-        db.add(Falta(usuario_id=alumno.id, creada_en=datetime.now(UTC) - timedelta(days=31)))
+        db.add(Falta(usuario_id=alumno.id, creada_en=_lab(2026, 12, 31, 23, 59)))
         await db.commit()
+
+        reloj(_lab(2026, 12, 31, 23, 59))
+        assert (await _disciplina(client, admin, alumno.id))["faltas_vigentes"] == 1
+        assert await semaforos_por_ids(db, [alumno.id]) == {alumno.id: "amarillo"}
+
+        reloj(_lab(2027, 1, 1))
+        assert await semaforos_por_ids(db, [alumno.id]) == {alumno.id: "verde"}
+        body = await _disciplina(client, admin, alumno.id)
+        assert body["semaforo"] == "verde" and body["faltas_vigentes"] == 0
+        r = await _suspender(client, admin, alumno.id)
+        assert r.status_code == 409 and r.json()["code"] == "SIN_FALTA_VIGENTE"
         r = await _llamar_n(client, admin, alumno.id, 3)
         assert r.json()["falta_creada"] is True and r.json()["suspendido_hasta"] is None
         assert r.json()["estado_disciplinario"]["faltas_vigentes"] == 1
 
-    async def test_sin_vigencia_las_faltas_viejas_cuentan(self, client, db, escenario):  # RN-102
+    async def test_la_falta_del_01_01_cuenta_en_diciembre(  # AC-153
+        self, client, db, escenario, reloj
+    ):
         admin, alumno = escenario
-        db.add(Falta(usuario_id=alumno.id, creada_en=datetime.now(UTC) - timedelta(days=400)))
+        db.add(Falta(usuario_id=alumno.id, creada_en=_lab(2026, 1, 1)))
         await db.commit()
+        reloj(_lab(2026, 12, 31, 23, 59))
+        assert await semaforos_por_ids(db, [alumno.id]) == {alumno.id: "amarillo"}
         r = await _llamar_n(client, admin, alumno.id, 3)
         assert r.json()["suspendido_hasta"] is not None
+
+    async def test_la_suspension_sigue_en_el_anio_nuevo(  # EC-81
+        self, client, db, escenario, reloj
+    ):
+        admin, alumno = escenario
+        reloj(_lab(2026, 12, 20, 10))
+        await _romper(client, admin, alumno.id)
+        hasta = (await _romper(client, admin, alumno.id)).json()["suspendido_hasta"]
+        assert datetime.fromisoformat(hasta) == _lab(2027, 1, 19, 10)
+
+        reloj(_lab(2027, 1, 1))
+        assert await sanciones.procesar_vencimientos_de_suspension(db, _lab(2027, 1, 1)) == 0
+        body = await _disciplina(client, admin, alumno.id)
+        assert body["semaforo"] == "rojo" and body["suspendido_hasta"] == hasta
+
+    async def test_los_llamados_pendientes_no_se_reinician(  # EC-82, Q-09
+        self, client, db, escenario, reloj
+    ):
+        admin, alumno = escenario
+        for dia in (10, 20):
+            db.add(
+                LlamadoAtencion(
+                    usuario_id=alumno.id, motivo="Demora", creado_en=_lab(2026, 12, dia)
+                )
+            )
+        await db.commit()
+        reloj(_lab(2027, 1, 5))
+        r = await _llamar(client, admin, alumno.id)
+        assert r.json()["falta_creada"] is True
+        assert r.json()["estado_disciplinario"]["faltas_vigentes"] == 1
+        falta = await db.scalar(select(Falta))
+        assert falta.creada_en == _lab(2027, 1, 5)
+
+    async def test_el_historial_muestra_las_de_anios_anteriores(  # AC-196
+        self, client, escenario, reloj
+    ):
+        admin, alumno = escenario
+        reloj(_lab(2026, 6, 1))
+        await _romper(client, admin, alumno.id, motivo="Perdió el trípode.", orden_id=17)
+        reloj(_lab(2027, 3, 1))
+
+        (falta,) = (await _disciplina(client, admin, alumno.id))["faltas"]
+        assert falta["vigente"] is False
+        assert falta["motivo"] == "Perdió el trípode." and falta["orden_id"] == 17
+        assert falta["registrado_por_id"] == admin.id
+
+        r = await client.get(f"{BASE}/me/disciplina", headers=auth(alumno))
+        (propia,) = r.json()["faltas"]
+        assert propia["vigente"] is False and propia["motivo"] == "Perdió el trípode."
+        assert "registrado_por_id" not in propia and "anulada_por_id" not in propia  # P6
+
+
+class TestFaltaDirecta:  # RN-137
+    async def test_registrar(self, client, db, escenario):  # AC-191
+        admin, alumno = escenario
+        await _llamar_n(client, admin, alumno.id, 2)
+        r = await _romper(client, admin, alumno.id, orden_id=17)
+
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["falta"]["motivo"] == "Devolvió el lente roto."
+        assert body["falta"]["orden_id"] == 17
+        assert body["falta"]["registrado_por_id"] == admin.id
+        assert body["falta"]["vigente"] is True
+        assert body["suspendido_hasta"] is None
+        assert body["estado_disciplinario"] == {
+            "semaforo": "amarillo", "llamados_pendientes": 2, "faltas_vigentes": 1,
+            "llamados_por_falta": 3, "faltas_para_suspension": 2,
+        }
+        assert await _contar(db, LlamadoAtencion, falta_id=None) == 2
+        assert await _avisos(db, alumno.id) == ["LLAMADO_ATENCION"] * 2 + ["SANCION_FALTA"]
+        # Habilita la suspensión decidida (RN-103).
+        assert (await _suspender(client, admin, alumno.id)).status_code == 200
+
+    @pytest.mark.parametrize("json", [{}, {"motivo": ""}, {"motivo": "  "}, {"motivo": "x" * 501}])
+    async def test_motivo_invalido(self, client, db, escenario, json):  # AC-191
+        admin, alumno = escenario
+        r = await client.post(f"{BASE}/{alumno.id}/faltas", json=json, headers=auth(admin))
+        assert r.status_code == 422
+        assert await _contar(db, Falta) == 0
+
+    @pytest.mark.parametrize(
+        ("rol", "sede", "estado"),
+        [
+            (R.ESTUDIANTE, RG, EstadoCuenta.ACTIVO),
+            (R.DOCENTE, U, EstadoCuenta.ACTIVO),
+            (R.ADMIN_LOCAL, U, EstadoCuenta.ACTIVO),
+            (R.ESTUDIANTE, U, EstadoCuenta.INACTIVO),
+        ],
+    )
+    async def test_fuera_de_alcance_responde_404(  # AC-191, P6
+        self, client, db, crear_usuario, rol, sede, estado
+    ):
+        admin = await crear_usuario(R.ADMIN_LOCAL, U)
+        objetivo = await crear_usuario(rol, sede, estado)
+        r = await _romper(client, admin, objetivo.id)
+        assert r.status_code == 404 and r.json()["code"] == "USUARIO_NO_ENCONTRADO"
+        assert await _contar(db, Falta) == 0
+
+    @pytest.mark.parametrize("rol", [R.DOCENTE, R.ESTUDIANTE])
+    async def test_solo_administradores(self, client, crear_usuario, rol):  # Q-10
+        actor = await crear_usuario(rol, U)
+        alumno = await crear_usuario(R.ESTUDIANTE, U)
+        assert (await _romper(client, actor, alumno.id)).status_code == 403
+        assert (await _anular_falta(client, actor, alumno.id, 1)).status_code == 403
+
+    @pytest.mark.parametrize("previa", ["directa", "por_llamados"])
+    async def test_con_una_vigente_suspende(self, client, db, escenario, previa):  # AC-192
+        admin, alumno = escenario
+        token_alumno = auth(alumno)
+        if previa == "directa":
+            await _romper(client, admin, alumno.id)
+        else:
+            await _llamar_n(client, admin, alumno.id, 3)
+        antes = datetime.now(UTC)
+        r = await _romper(client, admin, alumno.id)
+
+        body = r.json()
+        hasta = datetime.fromisoformat(body["suspendido_hasta"])
+        assert abs(hasta - antes - timedelta(days=30)) < timedelta(minutes=1)
+        assert body["estado_disciplinario"]["semaforo"] == "rojo"
+        assert body["falta"]["vigente"] is False  # usada en esta suspensión (Q-04)
+        assert body["falta"]["usada_en_suspension_en"] is not None
+        faltas = (await db.scalars(select(Falta))).all()
+        assert len(faltas) == 2 and all(f.usada_en_suspension_en is not None for f in faltas)
+        historial = await db.scalar(
+            select(UsuarioHistorialEstado).where(
+                UsuarioHistorialEstado.usuario_id == alumno.id,
+                UsuarioHistorialEstado.estado_nuevo == EstadoCuenta.SUSPENDIDO,
+            )
+        )
+        assert historial.origen == "USR-09" and historial.actor_id == admin.id
+        assert (await _avisos(db, alumno.id))[-2:] == ["SANCION_FALTA", "SANCION_SUSPENSION"]
+        r = await client.get("/api/v1/auth/me", headers=token_alumno)
+        assert r.status_code == 401 and r.json()["code"] == "TOKEN_REVOCADO"
+
+    async def test_simultanea_con_el_llamado_que_completa_otra(  # AC-193, RN-109
+        self, client, db, escenario
+    ):
+        admin, alumno = escenario
+        await _llamar_n(client, admin, alumno.id, 2)
+        respuestas = await asyncio.gather(
+            _llamar(client, admin, alumno.id), _romper(client, admin, alumno.id)
+        )
+        assert [r.status_code for r in respuestas] == [201, 201]
+        assert sum(r.json()["suspendido_hasta"] is not None for r in respuestas) == 1
+        assert await _contar(db, Falta) == 2
+        assert await _contar(db, UsuarioHistorialEstado, origen="USR-09") == 1
+
+    async def test_a_una_cuenta_suspendida_no_extiende(self, client, db, escenario):  # EC-83
+        admin, alumno = escenario
+        await _romper(client, admin, alumno.id)
+        hasta = (await _romper(client, admin, alumno.id)).json()["suspendido_hasta"]
+        for vigentes in (1, 2):  # ni siquiera al volver a llegar al umbral (D-05)
+            r = await _romper(client, admin, alumno.id)
+            assert r.status_code == 201 and r.json()["suspendido_hasta"] is None
+            assert r.json()["falta"]["vigente"] is True
+            assert r.json()["estado_disciplinario"]["faltas_vigentes"] == vigentes
+        await db.refresh(alumno)
+        assert alumno.suspendido_hasta == datetime.fromisoformat(hasta)
+
+
+class TestAnularFalta:  # RN-138, D-16
+    async def test_anular_una_directa_vigente(self, client, escenario):  # AC-194
+        admin, alumno = escenario
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        r = await _anular_falta(client, admin, alumno.id, falta["id"])
+
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["anulada_en"] is not None and body["anulada_por_id"] == admin.id
+        assert body["motivo_anulacion"] == "Era de otro estudiante."
+        assert body["vigente"] is False
+        disciplina = await _disciplina(client, admin, alumno.id)
+        assert disciplina["semaforo"] == "verde" and disciplina["faltas_vigentes"] == 0
+        assert disciplina["faltas"][0]["motivo_anulacion"] == "Era de otro estudiante."
+        assert (await _suspender(client, admin, alumno.id)).status_code == 409
+        # Ya no cuenta para la suspensión automática.
+        assert (await _romper(client, admin, alumno.id)).json()["suspendido_hasta"] is None
+
+    async def test_dos_veces(self, client, escenario):  # AC-194
+        admin, alumno = escenario
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        await _anular_falta(client, admin, alumno.id, falta["id"])
+        r = await _anular_falta(client, admin, alumno.id, falta["id"])
+        assert r.status_code == 409 and r.json()["code"] == "FALTA_NO_ANULABLE"
+
+    async def test_usada_en_una_suspension(self, client, escenario):  # AC-194
+        admin, alumno = escenario
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        await _romper(client, admin, alumno.id)
+        r = await _anular_falta(client, admin, alumno.id, falta["id"])
+        assert r.status_code == 409 and r.json()["code"] == "FALTA_NO_ANULABLE"
+
+    async def test_formada_por_llamados(self, client, db, escenario):  # AC-194, D-06
+        admin, alumno = escenario
+        await _llamar_n(client, admin, alumno.id, 3)
+        falta_id = await db.scalar(select(Falta.id))
+        r = await _anular_falta(client, admin, alumno.id, falta_id)
+        assert r.status_code == 409 and r.json()["code"] == "FALTA_NO_ANULABLE"
+
+    async def test_de_un_anio_anterior(self, client, escenario, reloj):  # RN-138: sólo vigentes
+        admin, alumno = escenario
+        reloj(_lab(2026, 6, 1))
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        reloj(_lab(2027, 1, 1))
+        r = await _anular_falta(client, admin, alumno.id, falta["id"])
+        assert r.status_code == 409 and r.json()["code"] == "FALTA_NO_ANULABLE"
+
+    async def test_motivo_obligatorio(self, client, escenario):
+        admin, alumno = escenario
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        r = await _anular_falta(client, admin, alumno.id, falta["id"], motivo=" ")
+        assert r.status_code == 422
+
+    async def test_inexistente_o_de_otro_usuario(self, client, crear_usuario, escenario):
+        admin, alumno = escenario
+        otro = await crear_usuario(R.ESTUDIANTE, U)
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        for uid, falta_id in ((otro.id, falta["id"]), (alumno.id, 99999)):
+            r = await _anular_falta(client, admin, uid, falta_id)
+            assert r.status_code == 404 and r.json()["code"] == "FALTA_NO_ENCONTRADA"
+
+    async def test_fuera_de_jurisdiccion(self, client, crear_usuario, escenario):  # P6
+        admin, alumno = escenario
+        ajeno = await crear_usuario(R.ADMIN_LOCAL, RG)
+        falta = (await _romper(client, admin, alumno.id)).json()["falta"]
+        r = await _anular_falta(client, ajeno, alumno.id, falta["id"])
+        assert r.status_code == 404 and r.json()["code"] == "USUARIO_NO_ENCONTRADO"
+
+    @pytest.mark.parametrize(
+        "datos",
+        [
+            {"motivo": "  "},
+            {"motivo": "x", "anulada_en": datetime(2026, 12, 1, tzinfo=UTC)},  # sin quién
+            {"anulada_en": datetime(2026, 12, 1, tzinfo=UTC), "motivo_anulacion": "x"},  # sin motivo
+            {
+                "motivo": "x", "motivo_anulacion": "x",
+                "anulada_en": datetime(2026, 12, 1, tzinfo=UTC),
+                "usada_en_suspension_en": datetime(2026, 12, 1, tzinfo=UTC),
+            },
+        ],
+    )
+    async def test_invariantes_en_la_base(self, db, escenario, datos):  # §5.2, P5
+        admin, alumno = escenario
+        if "motivo_anulacion" in datos:
+            datos = {**datos, "anulada_por_id": admin.id}
+        db.add(Falta(usuario_id=alumno.id, **datos))
+        with pytest.raises(IntegrityError):
+            await db.commit()
+        await db.rollback()
 
 
 class TestSuspensionDecidida:  # RN-103
@@ -243,7 +558,7 @@ class TestSuspensionDecidida:  # RN-103
         assert r.status_code == 200, r.text
         assert r.json()["estado"] == "SUSPENDIDO"
         hasta = datetime.fromisoformat(r.json()["suspendido_hasta"])
-        assert timedelta(days=7) - timedelta(minutes=1) < hasta - antes < timedelta(days=7, minutes=1)
+        assert timedelta(days=30) - timedelta(minutes=1) < hasta - antes < timedelta(days=30, minutes=1)
         r = await client.get("/api/v1/auth/me", headers=token_alumno)
         assert r.status_code == 401 and r.json()["code"] == "TOKEN_REVOCADO"
         assert (await _avisos(db, alumno.id))[-1] == "SANCION_SUSPENSION"
@@ -497,6 +812,24 @@ class TestInterfazPublica:  # §5.4, C20
         assert await _contar(db, LlamadoAtencion) == 0
         assert await _contar(db, Falta) == 0
         assert await _contar(db, Notificacion) == 0
+
+    async def test_falta_directa_sin_commit(self, db, escenario):  # AC-195
+        admin, alumno = escenario
+        await registrar_falta_directa(db, alumno.id, motivo="Rotura", registrado_por_id=admin.id)
+        resultado = await registrar_falta_directa(db, alumno.id, motivo="Pérdida", orden_id=3)
+        assert resultado.suspendido_hasta is not None and resultado.falta.orden_id == 3
+        await db.rollback()
+        assert await _contar(db, Falta) == 0
+        assert await _contar(db, Notificacion) == 0
+        await db.refresh(alumno)
+        assert alumno.estado == EstadoCuenta.ACTIVO and alumno.suspendido_hasta is None
+
+    @pytest.mark.parametrize(("rol", "motivo"), [(R.DOCENTE, "x"), (R.ESTUDIANTE, "  ")])
+    async def test_falta_directa_invalida(self, db, crear_usuario, rol, motivo):  # §5.4, EC-70
+        usuario = await crear_usuario(rol, U)
+        with pytest.raises(ValueError):
+            await registrar_falta_directa(db, usuario.id, motivo=motivo)
+        assert await _contar(db, Falta) == 0
 
     async def test_registra_y_suspende_en_la_transaccion_del_llamador(self, db, escenario):
         _, alumno = escenario

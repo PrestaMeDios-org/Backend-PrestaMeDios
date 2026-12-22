@@ -6,7 +6,8 @@ reutiliza el estado ``SUSPENDIDO``, ``suspendido_hasta`` y la revocación con
 ``usuarios_historial_estado.origen = 'USR-09'``.
 
 Interfaz pública para otros módulos (reexportada por ``users.service``, §5.4):
-``registrar_llamado_de_atencion`` (C20 de SPEC-05) y ``semaforos_por_ids`` (PRE-20).
+``registrar_llamado_de_atencion`` (C20 de SPEC-05), ``registrar_falta_directa`` (RN-137) y
+``semaforos_por_ids`` (PRE-20).
 """
 
 from collections.abc import Iterable
@@ -42,6 +43,11 @@ MOTIVO_SUSPENSION_AUTOMATICA = "Suspensión automática por acumulación de falt
 _ESTADOS_SANCIONABLES = (E.ACTIVO, E.SUSPENDIDO)
 
 
+def _ahora() -> datetime:
+    """Único reloj del módulo: los tests lo fijan para probar el cambio de año (RN-102)."""
+    return datetime.now(UTC)
+
+
 # ── Parámetros (RN-108) ──────────────────────────────────────────────────────
 
 
@@ -50,7 +56,6 @@ class Umbrales:
     llamados_por_falta: int
     faltas_para_suspension: int
     dias_suspension: int
-    vigencia_faltas_dias: int
 
 
 async def _umbrales(db: AsyncSession) -> Umbrales:
@@ -62,14 +67,7 @@ async def _umbrales(db: AsyncSession) -> Umbrales:
             await obtener_parametro(db, "sanciones.faltas_para_suspension")
         ),
         dias_suspension=int(await obtener_parametro(db, "sanciones.dias_suspension")),
-        vigencia_faltas_dias=int(await obtener_parametro(db, "sanciones.vigencia_faltas_dias")),
     )
-
-
-async def _vigencia(db: AsyncSession) -> int:
-    from app.modules.config.service import obtener_parametro
-
-    return int(await obtener_parametro(db, "sanciones.vigencia_faltas_dias"))
 
 
 # ── Condiciones y lecturas ───────────────────────────────────────────────────
@@ -79,18 +77,34 @@ def _es_pendiente() -> ColumnElement[bool]:
     return and_(LlamadoAtencion.falta_id.is_(None), LlamadoAtencion.anulado_en.is_(None))
 
 
-def _es_vigente(vigencia_dias: int, ahora: datetime) -> ColumnElement[bool]:
-    """RN-102: no usada en una suspensión automática y, si vencen, dentro del plazo."""
-    condicion = Falta.usada_en_suspension_en.is_(None)
-    if vigencia_dias > 0:
-        condicion = and_(condicion, Falta.creada_en > ahora - timedelta(days=vigencia_dias))
-    return condicion
+def _anio_lab(ahora: datetime) -> tuple[datetime, datetime]:
+    """Inicio del año calendario de ``ahora`` y del siguiente, en la zona del laboratorio."""
+    anio = ahora.astimezone(ZONA_HORARIA_LAB).year
+    return (
+        datetime(anio, 1, 1, tzinfo=ZONA_HORARIA_LAB),
+        datetime(anio + 1, 1, 1, tzinfo=ZONA_HORARIA_LAB),
+    )
 
 
-def _falta_vigente(falta: Falta, vigencia_dias: int, ahora: datetime) -> bool:
-    if falta.usada_en_suspension_en is not None:
-        return False
-    return vigencia_dias == 0 or falta.creada_en > ahora - timedelta(days=vigencia_dias)
+def _es_vigente(ahora: datetime) -> ColumnElement[bool]:
+    """RN-102: sin usar en una suspensión automática, sin anular y del año en curso."""
+    desde, hasta = _anio_lab(ahora)
+    return and_(
+        Falta.usada_en_suspension_en.is_(None),
+        Falta.anulada_en.is_(None),
+        Falta.creada_en >= desde,
+        Falta.creada_en < hasta,
+    )
+
+
+def _falta_vigente(falta: Falta, ahora: datetime) -> bool:
+    """La misma condición de ``_es_vigente`` sobre una falta ya cargada."""
+    desde, hasta = _anio_lab(ahora)
+    return (
+        falta.usada_en_suspension_en is None
+        and falta.anulada_en is None
+        and desde <= falta.creada_en < hasta
+    )
 
 
 def _semaforo(estado: EstadoCuenta, pendientes: int, vigentes: int) -> Semaforo:
@@ -109,12 +123,10 @@ async def _pendientes(db: AsyncSession, usuario_id: int) -> list[LlamadoAtencion
     return list(filas)
 
 
-async def _faltas_vigentes(
-    db: AsyncSession, usuario_id: int, vigencia_dias: int, ahora: datetime
-) -> list[Falta]:
+async def _faltas_vigentes(db: AsyncSession, usuario_id: int, ahora: datetime) -> list[Falta]:
     filas = await db.scalars(
         select(Falta)
-        .where(Falta.usuario_id == usuario_id, _es_vigente(vigencia_dias, ahora))
+        .where(Falta.usuario_id == usuario_id, _es_vigente(ahora))
         .order_by(Falta.id)
     )
     return list(filas)
@@ -135,7 +147,7 @@ async def _estado(
     db: AsyncSession, usuario: Usuario, umbrales: Umbrales, ahora: datetime
 ) -> EstadoDisciplinario:
     pendientes = len(await _pendientes(db, usuario.id))
-    vigentes = len(await _faltas_vigentes(db, usuario.id, umbrales.vigencia_faltas_dias, ahora))
+    vigentes = len(await _faltas_vigentes(db, usuario.id, ahora))
     return EstadoDisciplinario(
         semaforo=_semaforo(usuario.estado, pendientes, vigentes),
         llamados_pendientes=pendientes,
@@ -191,6 +203,52 @@ async def _suspender(
     return hasta
 
 
+# ── Falta nueva, común a RN-101 y RN-137 ─────────────────────────────────────
+
+
+async def _crear_falta(
+    db: AsyncSession,
+    usuario: Usuario,
+    falta: Falta,
+    *,
+    actor_id: int | None,
+    umbrales: Umbrales,
+    ahora: datetime,
+) -> datetime | None:
+    """Guarda la falta, la avisa y, si se llega al umbral, suspende (RN-104, RN-110).
+
+    Devuelve el fin de la suspensión automática, o ``None`` si no la hubo. ``creada_en`` es
+    el mismo ``ahora`` con el que se cuentan las vigentes: con el ``now()`` de la base (inicio
+    de la transacción), una falta que cruza la medianoche del 31/12 no se contaría a sí misma.
+    """
+    falta.creada_en = ahora
+    db.add(falta)
+    await db.flush()
+    vigentes = await _faltas_vigentes(db, usuario.id, ahora)
+    await _avisar(
+        db,
+        usuario.id,
+        "SANCION_FALTA",
+        {
+            "faltas_vigentes": str(len(vigentes)),
+            "faltas_para_suspension": str(umbrales.faltas_para_suspension),
+        },
+    )
+    # D-05: una cuenta ya suspendida no se extiende.
+    if len(vigentes) < umbrales.faltas_para_suspension or usuario.estado != E.ACTIVO:
+        return None
+    for vigente in vigentes:
+        vigente.usada_en_suspension_en = ahora  # Q-04: dejan de contar
+    return await _suspender(
+        db,
+        usuario,
+        motivo=MOTIVO_SUSPENSION_AUTOMATICA,
+        actor_id=actor_id,
+        umbrales=umbrales,
+        ahora=ahora,
+    )
+
+
 # ── Registro de un llamado (RN-100…RN-104, RN-109, RN-110) ───────────────────
 
 
@@ -208,6 +266,23 @@ def _motivo_valido(motivo: str) -> str:
     if not limpio or len(limpio) > 500:
         raise ValueError("El motivo es obligatorio y tiene hasta 500 caracteres.")
     return limpio
+
+
+async def _bloquear_sancionable(db: AsyncSession, usuario_id: int) -> Usuario:
+    """Bloquea la fila (RN-109) o lanza ``ValueError`` si no es un estudiante sancionable."""
+    usuario = await db.scalar(
+        select(Usuario)
+        .where(Usuario.id == usuario_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        usuario is None
+        or usuario.rol != RolUsuario.ESTUDIANTE
+        or usuario.estado not in _ESTADOS_SANCIONABLES
+    ):
+        raise ValueError(f"El usuario {usuario_id} no es un estudiante sancionable (USR-09).")
+    return usuario
 
 
 async def registrar_llamado_de_atencion(
@@ -228,21 +303,9 @@ async def registrar_llamado_de_atencion(
       activo o suspendido, o el motivo es inválido (EC-70).
     """
     motivo = _motivo_valido(motivo)
-    usuario = await db.scalar(
-        select(Usuario)
-        .where(Usuario.id == usuario_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if (
-        usuario is None
-        or usuario.rol != RolUsuario.ESTUDIANTE
-        or usuario.estado not in _ESTADOS_SANCIONABLES
-    ):
-        raise ValueError(f"El usuario {usuario_id} no es un estudiante sancionable (USR-09).")
-
+    usuario = await _bloquear_sancionable(db, usuario_id)
     umbrales = await _umbrales(db)
-    ahora = datetime.now(UTC)
+    ahora = _ahora()
     llamado = LlamadoAtencion(
         usuario_id=usuario.id,
         motivo=motivo,
@@ -268,38 +331,68 @@ async def registrar_llamado_de_atencion(
     suspendido_hasta: datetime | None = None
     if len(pendientes) >= umbrales.llamados_por_falta:  # RN-101
         falta = Falta(usuario_id=usuario.id)
-        db.add(falta)
-        await db.flush()
+        suspendido_hasta = await _crear_falta(
+            db,
+            usuario,
+            falta,
+            actor_id=registrado_por_id,
+            umbrales=umbrales,
+            ahora=ahora,
+        )
         for pendiente in pendientes:
             pendiente.falta_id = falta.id
         falta_creada = True
-        vigentes = await _faltas_vigentes(db, usuario.id, umbrales.vigencia_faltas_dias, ahora)
-        await _avisar(
-            db,
-            usuario.id,
-            "SANCION_FALTA",
-            {
-                "faltas_vigentes": str(len(vigentes)),
-                "faltas_para_suspension": str(umbrales.faltas_para_suspension),
-            },
-        )
-        # RN-104; D-05: una cuenta ya suspendida no se extiende.
-        if len(vigentes) >= umbrales.faltas_para_suspension and usuario.estado == E.ACTIVO:
-            for vigente in vigentes:
-                vigente.usada_en_suspension_en = ahora  # Q-04: dejan de contar
-            suspendido_hasta = await _suspender(
-                db,
-                usuario,
-                motivo=MOTIVO_SUSPENSION_AUTOMATICA,
-                actor_id=registrado_por_id,
-                umbrales=umbrales,
-                ahora=ahora,
-            )
         await db.flush()
 
     return ResultadoLlamado(
         llamado=llamado,
         falta_creada=falta_creada,
+        suspendido_hasta=suspendido_hasta,
+        estado=await _estado(db, usuario, umbrales, ahora),
+    )
+
+
+# ── Falta directa por rotura o pérdida (RN-137) ──────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class ResultadoFalta:
+    falta: "VistaFalta"
+    suspendido_hasta: datetime | None
+    """Fin de la suspensión automática que disparó esta falta (RN-104), si la hubo."""
+    estado: EstadoDisciplinario
+
+
+async def registrar_falta_directa(
+    db: AsyncSession,
+    usuario_id: int,
+    *,
+    motivo: str,
+    orden_id: int | None = None,
+    registrado_por_id: int | None = None,
+) -> ResultadoFalta:
+    """Registra una falta por rotura o pérdida de un equipo (USR-09, RN-137, §5.4).
+
+    Mismo contrato que ``registrar_llamado_de_atencion``: sin ``commit``, sin validar
+    jurisdicción, con la fila del usuario bloqueada (RN-109), y ``ValueError`` antes de
+    escribir si el usuario o el motivo no valen. No toca los llamados pendientes.
+    """
+    motivo = _motivo_valido(motivo)
+    usuario = await _bloquear_sancionable(db, usuario_id)
+    umbrales = await _umbrales(db)
+    ahora = _ahora()
+    falta = Falta(
+        usuario_id=usuario.id,
+        motivo=motivo,
+        orden_id=orden_id,
+        registrado_por_id=registrado_por_id,
+    )
+    suspendido_hasta = await _crear_falta(
+        db, usuario, falta, actor_id=registrado_por_id, umbrales=umbrales, ahora=ahora
+    )
+    await db.flush()
+    return ResultadoFalta(
+        falta=_vista_falta(falta, ahora),
         suspendido_hasta=suspendido_hasta,
         estado=await _estado(db, usuario, umbrales, ahora),
     )
@@ -357,12 +450,58 @@ async def anular_llamado(
             "LLAMADO_NO_ANULABLE",
             "El llamado ya está anulado o forma parte de una falta.",
         )
-    llamado.anulado_en = datetime.now(UTC)
+    llamado.anulado_en = _ahora()
     llamado.anulado_por_id = actor.id
     llamado.motivo_anulacion = motivo
     await db.commit()
     await db.refresh(llamado)
     return llamado
+
+
+async def registrar_falta(
+    db: AsyncSession,
+    actor: Usuario,
+    usuario_id: int,
+    *,
+    motivo: str,
+    orden_id: int | None,
+) -> ResultadoFalta:
+    """``POST /users/{id}/faltas``: valida jurisdicción, registra y confirma (RN-137)."""
+    objetivo = await _estudiante_en_alcance(db, actor, usuario_id)
+    if objetivo.estado not in _ESTADOS_SANCIONABLES:
+        raise usuario_no_encontrado()
+    resultado = await registrar_falta_directa(
+        db, usuario_id, motivo=motivo, orden_id=orden_id, registrado_por_id=actor.id
+    )
+    await db.commit()
+    return resultado
+
+
+async def anular_falta(
+    db: AsyncSession, actor: Usuario, usuario_id: int, falta_id: int, motivo: str
+) -> "VistaFalta":
+    """Anula una falta directa vigente; guarda quién y por qué (RN-138, D-16)."""
+    await _estudiante_en_alcance(db, actor, usuario_id)
+    await _bloquear(db, usuario_id)  # RN-109
+    falta = await db.get(Falta, falta_id, populate_existing=True)
+    if falta is None or falta.usuario_id != usuario_id:
+        await db.rollback()
+        raise AppError(404, "FALTA_NO_ENCONTRADA", "Falta no encontrada.")
+    ahora = _ahora()
+    if falta.motivo is None or not _falta_vigente(falta, ahora):
+        await db.rollback()
+        raise AppError(
+            409,
+            "FALTA_NO_ANULABLE",
+            "Sólo se anula una falta directa vigente: ésta ya está anulada, se usó en una "
+            "suspensión, es de un año anterior o la formaron llamados de atención.",
+        )
+    falta.anulada_en = ahora
+    falta.anulada_por_id = actor.id
+    falta.motivo_anulacion = motivo
+    vista = _vista_falta(falta, ahora)
+    await db.commit()
+    return vista
 
 
 async def suspender_por_sancion(
@@ -381,8 +520,8 @@ async def suspender_por_sancion(
             estado_actual=estado,
         )
     umbrales = await _umbrales(db)
-    ahora = datetime.now(UTC)
-    if not await _faltas_vigentes(db, usuario.id, umbrales.vigencia_faltas_dias, ahora):
+    ahora = _ahora()
+    if not await _faltas_vigentes(db, usuario.id, ahora):
         await db.rollback()
         raise AppError(
             409, "SIN_FALTA_VIGENTE", "La cuenta no tiene faltas vigentes para suspenderla."
@@ -403,7 +542,29 @@ class VistaFalta:
     id: int
     creada_en: datetime
     usada_en_suspension_en: datetime | None
+    motivo: str | None
+    """``None`` si la formaron llamados; una falta directa siempre lo tiene (RN-137)."""
+    orden_id: int | None
+    registrado_por_id: int | None
+    anulada_en: datetime | None
+    anulada_por_id: int | None
+    motivo_anulacion: str | None
     vigente: bool
+
+
+def _vista_falta(falta: Falta, ahora: datetime) -> VistaFalta:
+    return VistaFalta(
+        id=falta.id,
+        creada_en=falta.creada_en,
+        usada_en_suspension_en=falta.usada_en_suspension_en,
+        motivo=falta.motivo,
+        orden_id=falta.orden_id,
+        registrado_por_id=falta.registrado_por_id,
+        anulada_en=falta.anulada_en,
+        anulada_por_id=falta.anulada_por_id,
+        motivo_anulacion=falta.motivo_anulacion,
+        vigente=_falta_vigente(falta, ahora),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,7 +590,7 @@ class Disciplina:
 async def historial_disciplinario(db: AsyncSession, usuario: Usuario) -> Disciplina:
     """Llamados (con anulados), faltas y suspensiones de origen USR-09, más el semáforo."""
     umbrales = await _umbrales(db)
-    ahora = datetime.now(UTC)
+    ahora = _ahora()
     estado = await _estado(db, usuario, umbrales, ahora)
     llamados = await db.scalars(
         select(LlamadoAtencion)
@@ -456,15 +617,7 @@ async def historial_disciplinario(db: AsyncSession, usuario: Usuario) -> Discipl
         faltas_para_suspension=estado.faltas_para_suspension,
         suspendido_hasta=usuario.suspendido_hasta,
         llamados=list(llamados),
-        faltas=[
-            VistaFalta(
-                id=f.id,
-                creada_en=f.creada_en,
-                usada_en_suspension_en=f.usada_en_suspension_en,
-                vigente=_falta_vigente(f, umbrales.vigencia_faltas_dias, ahora),
-            )
-            for f in faltas
-        ],
+        faltas=[_vista_falta(f, ahora) for f in faltas],
         suspensiones=[
             VistaSuspension(id=s.id, fecha=s.created_at, motivo=s.motivo) for s in suspensiones
         ],
@@ -482,8 +635,7 @@ async def _semaforos(
     unicos = sorted(set(ids))
     if not unicos:
         return {}
-    ahora = datetime.now(UTC)
-    vigencia = await _vigencia(db)
+    ahora = _ahora()
     pendientes = (
         select(func.count())
         .where(LlamadoAtencion.usuario_id == Usuario.id, _es_pendiente())
@@ -491,7 +643,7 @@ async def _semaforos(
     )
     vigentes = (
         select(func.count())
-        .where(Falta.usuario_id == Usuario.id, _es_vigente(vigencia, ahora))
+        .where(Falta.usuario_id == Usuario.id, _es_vigente(ahora))
         .scalar_subquery()
     )
     stmt = select(Usuario.id, Usuario.estado, pendientes, vigentes).where(
@@ -529,7 +681,7 @@ async def procesar_vencimientos_de_suspension(
 
     Idempotente; ``SKIP LOCKED`` evita esperar a una cuenta que otro proceso tiene tomada.
     """
-    ahora = ahora or datetime.now(UTC)
+    ahora = ahora or _ahora()
     vencidas = await db.scalars(
         select(Usuario)
         .where(
