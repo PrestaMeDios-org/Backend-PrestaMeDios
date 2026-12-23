@@ -63,16 +63,19 @@ async def obtener_parametro(clave: str, db: AsyncSession = Depends(get_db)) -> P
 @router.put(
     "/parametros/{clave}",
     response_model=ParametroResponse,
-    summary="Modificar un parámetro global (sólo Superadministrador)",
+    summary="Modificar un parámetro global",
     responses=error_responses(401, 403, 404, 409),
 )
 async def actualizar_parametro(
     clave: str,
     payload: ParametroUpdate,
-    actor: Usuario = Depends(require_roles(RolUsuario.SUPERADMIN)),
+    actor: Usuario = Depends(require_roles(RolUsuario.ADMIN_LOCAL, RolUsuario.SUPERADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> ParametroGlobal:
-    """Bloqueo optimista por ``version``; rige para operaciones nuevas (RN-21, D-05)."""
+    """Bloqueo optimista por ``version``; rige para operaciones nuevas (RN-21).
+
+    El Superadministrador edita todos; el Administrador Local, sólo el horario de su sede
+    (SPEC-09 RN-85): cualquier otra clave responde 403."""
     return await service.actualizar(db, actor, clave, payload)
 
 

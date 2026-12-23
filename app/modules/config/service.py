@@ -16,7 +16,8 @@ from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import SedeEnum, TipoParametro
+from app.core.deps import permiso_insuficiente
+from app.core.enums import RolUsuario, SedeEnum, TipoParametro
 from app.core.errors import AppError
 from app.modules.config.models import ParametroGlobal, ParametroGlobalHistorial
 from app.modules.config.schemas import ParametroUpdate
@@ -230,6 +231,19 @@ async def validar_reglas_cruzadas(
 # ── Escritura ────────────────────────────────────────────────────────────────
 
 
+def _puede_editar(actor: Usuario, clave: str) -> bool:
+    """Quién edita cada clave (SPEC-09 RN-85, D-08).
+
+    El ``SUPERADMIN``, todas, salvo que un delegado no edita su propio tope (SPEC-13
+    RN-116, EC-73). El ``ADMIN_LOCAL``, sólo el horario de su sede, que sale de la sesión.
+    """
+    if actor.rol == RolUsuario.SUPERADMIN:
+        return not (clave.startswith("delegacion.") and actor.delegacion_vence_en is not None)
+    if actor.rol == RolUsuario.ADMIN_LOCAL and actor.sede is not None:
+        return clave in (clave_horario_apertura(actor.sede), clave_horario_cierre(actor.sede))
+    return False
+
+
 async def actualizar(
     db: AsyncSession, actor: Usuario, clave: str, req: ParametroUpdate
 ) -> ParametroGlobal:
@@ -238,10 +252,12 @@ async def actualizar(
     Bloquea en una sola consulta, ordenada por clave, la fila editada y las de sus
     reglas cruzadas (SPEC-09 RN-79, G-5): dos ediciones del mismo par se esperan, la
     segunda se valida contra lo que confirmó la primera y no hay *deadlock*.
+
+    El permiso se controla antes de leer la clave (RN-85): sin permiso, una clave
+    inexistente u obsoleta también responde 403.
     """
-    if clave.startswith("delegacion.") and actor.delegacion_vence_en is not None:
-        # SPEC-13 RN-116, EC-73: un Superadministrador delegado no edita su propio tope.
-        raise AppError(403, "PERMISO_INSUFICIENTE", "No tenés permisos para realizar esta acción.")
+    if not _puede_editar(actor, clave):
+        raise permiso_insuficiente()
     filas = await db.scalars(
         select(ParametroGlobal)
         .where(ParametroGlobal.clave.in_(_claves_vinculadas(clave)))

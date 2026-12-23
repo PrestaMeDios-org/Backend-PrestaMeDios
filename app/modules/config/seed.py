@@ -1,9 +1,10 @@
 """Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4).
 
 Refleja el estado de ``parametros_globales`` después de la última migración que
-toca parámetros (hoy ``0026_users_delegacion``): con esta lista se siembra la base de
+toca parámetros (hoy ``0029_config_contacto_general``): con esta lista se siembra la base de
 tests. Las migraciones guardan una copia congelada al crearse y
-``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024`` y ``0026`` den esta lista.
+``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024``, ``0026`` y ``0029``
+den esta lista.
 Una clave nueva se agrega con una migración nueva.
 """
 
@@ -203,5 +204,18 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
         "unidad": "días",
         "valor_min": 1,
         "valor_max": 180,
+    },
+    # ── SPEC-09 v1.1.0 · correo general (RN-139, GLO-03) ──
+    {
+        "clave": "contacto.general.email",
+        "tipo": "TEXTO",
+        "valor": "",
+        "descripcion": (
+            "Correo de contacto general del laboratorio, además del de cada sede (GLO-03). "
+            "Vacío: sin configurar."
+        ),
+        "unidad": None,
+        "valor_min": None,
+        "valor_max": None,
     },
 ]

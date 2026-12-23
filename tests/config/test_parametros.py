@@ -98,12 +98,10 @@ async def test_validacion_tipo_rango_y_coherencia(client, crear_usuario, clave, 
         (R.ADMIN_LOCAL, "prestamo.general.max_dias", 3),
         (R.DOCENTE, "prestamo.general.max_dias", 3),
         (R.ESTUDIANTE, "prestamo.general.max_dias", 3),
-        # El admin de Ushuaia tampoco edita el horario ni el correo de su sede (AC-111, RN-85, D-08).
-        (R.ADMIN_LOCAL, "horario.ushuaia.apertura", "08:00"),
-        (R.ADMIN_LOCAL, "contacto.ushuaia.email", "a@example.com"),
     ],
 )
 async def test_solo_superadmin_escribe(client, crear_usuario, rol, clave, valor):  # AC-29, D-05
+    # La excepción del ADMIN_LOCAL, el horario de su sede, está en test_sedes.py (AC-111).
     u = await crear_usuario(rol, SedeEnum.USHUAIA)
     r = await _put(client, u, clave, valor=valor, version=1)
     assert r.status_code == 403 and r.json()["code"] == "PERMISO_INSUFICIENTE"

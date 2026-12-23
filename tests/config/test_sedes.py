@@ -1,8 +1,8 @@
-"""SPEC-09 Fase A · horario y correo de contacto por sede (GLO-02, GLO-03).
+"""SPEC-09 · horario y correo de contacto por sede, y correo general (GLO-02, GLO-03).
 
-AC-103…AC-110; EC-53, EC-55 y EC-56. AC-102, AC-112 y la parte de migración de
-AC-103 están en ``test_migracion_0017.py``; AC-109, en ``test_semilla.py``; AC-111, en
-``test_parametros.py::test_solo_superadmin_escribe``. Parámetro no editable (FA-04 de UC-09):
+AC-103…AC-111 y AC-198; EC-53, EC-55 y EC-56. AC-102, AC-112 y la parte de migración de
+AC-103 están en ``test_migracion_0017.py``; la de AC-198, en ``test_migracion_0029.py``;
+AC-109, en ``test_semilla.py``. Parámetro no editable (FA-04 de UC-09):
 ``test_globales_obsoletas_no_se_editan``.
 """
 
@@ -183,6 +183,81 @@ async def test_correo_de_contacto(client, db, crear_usuario):  # AC-107, RN-80
     r = await _put(client, sa, clave, valor="", version=2)
     assert r.status_code == 422
     assert (await db.get(ParametroGlobal, clave)).valor == "lab.rg@example.com"
+
+
+async def test_correo_general(client, db, crear_usuario):  # AC-198, RN-139, RN-80
+    sa = await crear_usuario(R.SUPERADMIN)
+    clave = "contacto.general.email"
+    assert (await db.get(ParametroGlobal, clave)).valor == ""
+
+    r = await _put(client, sa, clave, valor="no-es-un-correo", version=1)
+    assert r.status_code == 422 and r.json()["code"] == "VALOR_PARAMETRO_INVALIDO"
+    r = await _put(client, sa, clave, valor=" Lab@Example.com ", version=1)
+    assert r.status_code == 200, r.text
+    assert r.json()["valor"] == "lab@example.com"
+
+    admin = await crear_usuario(R.ADMIN_LOCAL, SedeEnum.USHUAIA)
+    r = await _put(client, admin, clave, valor="otro@example.com", version=2)
+    assert r.status_code == 403 and r.json()["code"] == "PERMISO_INSUFICIENTE"
+
+
+# ── Quién edita (RN-85, D-08) ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("sede", "segmento"),
+    [(SedeEnum.USHUAIA, "ushuaia"), (SedeEnum.RIO_GRANDE, "rio_grande")],
+)
+async def test_admin_local_edita_el_horario_de_su_sede(  # AC-111, RN-85
+    client, crear_usuario, sede, segmento
+):
+    admin = await crear_usuario(R.ADMIN_LOCAL, sede)
+    for clave, valor in (
+        (f"horario.{segmento}.cierre", "17:00"),
+        (f"horario.{segmento}.apertura", "10:00"),
+    ):
+        r = await _put(client, admin, clave, valor=valor, version=1, motivo="Horario de verano")
+        assert r.status_code == 200, r.text
+        assert r.json()["valor"] == valor
+
+        hist = await client.get(f"{URL}/{clave}/historial", headers=auth(admin))
+        (h,) = hist.json()
+        assert (h["actor_id"], h["valor_nuevo"], h["motivo"]) == (admin.id, valor, "Horario de verano")
+
+    # Las demás validaciones rigen igual que para el SUPERADMIN (RN-79).
+    r = await _put(client, admin, f"horario.{segmento}.apertura", valor="18:00", version=2)
+    assert r.status_code == 422 and r.json()["code"] == "PARAMETROS_INCONSISTENTES"
+
+
+@pytest.mark.parametrize(
+    ("clave", "valor"),
+    [
+        ("horario.rio_grande.apertura", "08:00"),
+        ("horario.rio_grande.cierre", "17:00"),
+        ("contacto.ushuaia.email", "a@example.com"),
+        ("contacto.rio_grande.email", "a@example.com"),
+        ("horario.apertura", "08:00"),  # obsoleta: 403 y no 409
+        ("prestamo.notebook.max_dias", 10),
+        ("delegacion.max_dias", 30),
+        ("horario.ushuaia", "08:00"),  # no existe: 403 y no 404, se controla antes de leerla
+    ],
+)
+async def test_admin_local_no_edita_otra_clave(  # AC-111, RN-85
+    client, db, crear_usuario, clave, valor
+):
+    admin = await crear_usuario(R.ADMIN_LOCAL, SedeEnum.USHUAIA)
+    r = await _put(client, admin, clave, valor=valor, version=1)
+    assert r.status_code == 403, r.text
+    assert r.json()["code"] == "PERMISO_INSUFICIENTE"
+    parametro = await db.get(ParametroGlobal, clave)
+    assert parametro is None or parametro.version == 1
+
+
+@pytest.mark.parametrize("rol", [R.DOCENTE, R.ESTUDIANTE])
+async def test_el_resto_no_edita_el_horario_de_su_sede(client, crear_usuario, rol):  # AC-111
+    usuario = await crear_usuario(rol, SedeEnum.USHUAIA)
+    r = await _put(client, usuario, "horario.ushuaia.cierre", valor="17:00", version=1)
+    assert r.status_code == 403 and r.json()["code"] == "PERMISO_INSUFICIENTE"
 
 
 # ── Lectura para otros módulos (§4.4) ───────────────────────────────────────
