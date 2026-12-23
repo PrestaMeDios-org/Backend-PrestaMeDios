@@ -216,19 +216,32 @@ class SesionCerrada(Base):
 
 
 class Falta(Base):
-    """Falta: se crea al acumular ``sanciones.llamados_por_falta`` llamados (USR-09, RN-101).
+    """Falta de un estudiante (USR-09, SPEC-13 §5.2).
 
-    Cuenta para la suspensión automática mientras no se haya usado en una
-    (``usada_en_suspension_en``) y, si ``sanciones.vigencia_faltas_dias > 0``, mientras esté
-    dentro de ese plazo (RN-102, RN-104). Nunca se borra (RN-111).
+    La forman ``sanciones.llamados_por_falta`` llamados (RN-101, sin ``motivo``) o la registra
+    un administrador por rotura o pérdida de un equipo (falta directa, con ``motivo``,
+    RN-137). Cuenta durante el año calendario en que se creó, mientras no se haya usado en
+    una suspensión automática ni esté anulada (RN-102, RN-104, RN-138). ``orden_id`` no
+    tiene FK: es de ``loans`` (D-03). Nunca se borra (RN-111).
     """
 
     __tablename__ = "faltas"
     __table_args__ = (
+        CheckConstraint("motivo IS NULL OR length(btrim(motivo)) > 0", name="motivo_no_vacio"),
+        CheckConstraint(
+            "(anulada_en IS NULL AND anulada_por_id IS NULL AND motivo_anulacion IS NULL) OR "
+            "(anulada_en IS NOT NULL AND anulada_por_id IS NOT NULL "
+            "AND motivo_anulacion IS NOT NULL)",
+            name="anulacion_coherente",
+        ),
+        CheckConstraint(
+            "anulada_en IS NULL OR (motivo IS NOT NULL AND usada_en_suspension_en IS NULL)",
+            name="anulada_directa_sin_usar",
+        ),
         Index(
             "ix_faltas_vigentes",
             "usuario_id",
-            postgresql_where=text("usada_en_suspension_en IS NULL"),
+            postgresql_where=text("usada_en_suspension_en IS NULL AND anulada_en IS NULL"),
         ),
     )
 
@@ -237,6 +250,16 @@ class Falta(Base):
         ForeignKey("usuarios.id", ondelete="RESTRICT"), index=True
     )
     usada_en_suspension_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    motivo: Mapped[str | None] = mapped_column(String(500))
+    orden_id: Mapped[int | None] = mapped_column(Integer)
+    registrado_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="SET NULL")
+    )
+    anulada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    anulada_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuarios.id", ondelete="SET NULL")
+    )
+    motivo_anulacion: Mapped[str | None] = mapped_column(String(500))
     creada_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

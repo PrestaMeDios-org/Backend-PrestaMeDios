@@ -28,7 +28,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 # Copia congelada (SPEC-13 §4). `tests/config/test_semilla.py` la compara con la semilla.
 CLAVES_NUEVAS = [
-    ("delegacion.max_dias", "ENTERO", 60,
+    ("delegacion.max_dias", "ENTERO", 90,
      "Duración máxima de una delegación del rol de Superadministrador (GLO-01).",
      "días", 1, 180),
 ]

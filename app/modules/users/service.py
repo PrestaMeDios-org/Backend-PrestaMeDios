@@ -1047,6 +1047,26 @@ async def registrar_llamado_de_atencion(
     )
 
 
+async def registrar_falta_directa(
+    db: AsyncSession,
+    usuario_id: int,
+    *,
+    motivo: str,
+    orden_id: int | None = None,
+    registrado_por_id: int | None = None,
+):
+    """Registra una falta por rotura o pérdida (USR-09, RN-137) en la transacción del llamador.
+
+    Mismo contrato que ``registrar_llamado_de_atencion``: sin ``commit`` y sin validar
+    jurisdicción. Ver ``users.sanciones.registrar_falta_directa``.
+    """
+    from app.modules.users import sanciones
+
+    return await sanciones.registrar_falta_directa(
+        db, usuario_id, motivo=motivo, orden_id=orden_id, registrado_por_id=registrado_por_id
+    )
+
+
 async def semaforos_por_ids(db: AsyncSession, ids: Iterable[int]) -> dict[int, str]:
     """Color disciplinario (``verde``, ``amarillo``, ``rojo``) de cada estudiante (RN-107).
 
