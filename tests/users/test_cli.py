@@ -11,10 +11,10 @@ from app.modules.users.schemas import UsuarioAdminCreate
 pytestmark = pytest.mark.integracion
 
 DATOS = UsuarioAdminCreate(
-    email="Natalia.Ader@untdf.edu.ar",
+    email="Super.Admin@example.com",
     password="Laboratorio2026",
-    nombre="Natalia",
-    apellido="Ader",
+    nombre="Super",
+    apellido="Admin",
     dni="30111222",
     telefono="+54 2901 400400",
     rol=RolUsuario.SUPERADMIN,
@@ -25,7 +25,7 @@ DATOS = UsuarioAdminCreate(
 async def test_crea_superadmin_activo_idempotente_y_puede_iniciar_sesion(client, db):
     usuario, creado = await crear_superadmin(db, DATOS)
     assert creado is True
-    assert usuario.email == "natalia.ader@untdf.edu.ar"
+    assert usuario.email == "super.admin@example.com"
     assert usuario.rol == RolUsuario.SUPERADMIN and usuario.sede is None
     assert usuario.estado == EstadoCuenta.ACTIVO
     assert usuario.password_hash.startswith("$argon2id$")
@@ -38,7 +38,7 @@ async def test_crea_superadmin_activo_idempotente_y_puede_iniciar_sesion(client,
 
     r = await client.post(
         "/api/v1/auth/login",
-        json={"email": "natalia.ader@untdf.edu.ar", "password": "Laboratorio2026"},
+        json={"email": "super.admin@example.com", "password": "Laboratorio2026"},
     )
     assert r.status_code == 200
     assert r.json()["usuario"]["rol"] == "SUPERADMIN" and r.json()["usuario"]["sede"] is None

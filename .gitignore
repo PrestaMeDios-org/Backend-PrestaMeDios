@@ -4,8 +4,20 @@ __pycache__/
 *.py[cod]
 *$py.class
 .env
+.env.*
+!.env.example
+!.env.*.example
 .pytest_cache/
 .coverage
 htmlcov/
 *.err
 *.log
+
+# Claves, certificados y copias de la base
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.dump.age
+*.sql.gz

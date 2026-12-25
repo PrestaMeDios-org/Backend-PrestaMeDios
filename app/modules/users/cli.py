@@ -3,7 +3,7 @@
 Uso::
 
     python -m app.modules.users.cli crear-superadmin \\
-        --email natalia.ader@untdf.edu.ar --nombre Natalia --apellido Ader --dni 30111222 \\
+        --email superadmin@example.com --nombre Super --apellido Admin --dni 30111222 \\
         --telefono "+54 2901 555123"
 
 La contraseña se solicita por prompt oculto o se lee de
