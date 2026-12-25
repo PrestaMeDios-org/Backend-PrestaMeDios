@@ -18,6 +18,7 @@ from app import database
 from app.core.cache import SinCacheMiddleware
 from app.core.errors import AppError, app_error_handler
 from app.core.settings import get_settings
+from app.modules.audit.router import router as audit_router
 from app.modules.config.router import router as config_router
 from app.modules.files.router import router as files_router
 from app.modules.inventory.router import router as inventory_router
@@ -85,6 +86,12 @@ app.include_router(
     notes_router,
     prefix="/api/v1/notes",
     tags=["Anotaciones"],
+)
+
+app.include_router(
+    audit_router,
+    prefix="/api/v1/audit",
+    tags=["Auditoría"],
 )
 
 app.include_router(
