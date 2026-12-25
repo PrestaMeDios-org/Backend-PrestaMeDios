@@ -102,7 +102,7 @@ alembic upgrade head                 # crea tablas, tipos, restricciones y pará
 
 # 4. Superadministrador inicial (comando de una línea; pide la contraseña por consola)
 #    El teléfono es obligatorio en toda cuenta nueva (USR-05, SPEC-09)
-python -m app.modules.users.cli crear-superadmin --email natalia.ader@untdf.edu.ar --nombre Natalia --apellido Ader --dni 30111222 --telefono "+54 2901 555123"
+python -m app.modules.users.cli crear-superadmin --email superadmin@example.com --nombre Super --apellido Admin --dni 30111222 --telefono "+54 2901 555123"
 
 # 5. Servidor de desarrollo
 uvicorn app.main:app --reload        # http://localhost:8000
