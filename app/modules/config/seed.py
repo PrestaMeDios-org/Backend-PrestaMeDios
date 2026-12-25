@@ -1,10 +1,11 @@
-"""Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4, SPEC-14 §6.1).
+"""Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4, SPEC-14 §6.1,
+SPEC-15 §3).
 
 Refleja el estado de ``parametros_globales`` después de la última migración que
-toca parámetros (hoy ``0028_audit_parametro``): con esta lista se siembra la base de
+toca parámetros (hoy ``0030_config_dias_no_habiles``): con esta lista se siembra la base de
 tests. Las migraciones guardan una copia congelada al crearse y
-``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024``, ``0026`` y
-``0028`` den esta lista.
+``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024``, ``0026``,
+``0028`` y ``0030`` den esta lista.
 Una clave nueva se agrega con una migración nueva.
 """
 
@@ -214,5 +215,15 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
         "unidad": "días",
         "valor_min": 1,
         "valor_max": 366,
+    },
+    # ── SPEC-15 · días hábiles (GLO-03, PRE-06) ──
+    {
+        "clave": "atencion.fines_de_semana",
+        "tipo": "BOOLEANO",
+        "valor": False,
+        "descripcion": "El laboratorio atiende sábados y domingos: cuentan como días hábiles (GLO-03, PRE-06).",
+        "unidad": None,
+        "valor_min": None,
+        "valor_max": None,
     },
 ]
