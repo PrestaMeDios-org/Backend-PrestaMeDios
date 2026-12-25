@@ -37,6 +37,7 @@ Las invariantes críticas se garantizan en PostgreSQL: unicidad, `CHECK`, claves
 | Módulo | Prefijo | Requisitos | Estado |
 | --- | --- | --- | --- |
 | `users` | `/api/v1/auth`, `/api/v1/users` | USR-01, USR-02, USR-03, USR-04, USR-05, USR-09, GLO-01 (con la delegación temporal) | Implementado |
+| `notes` | `/api/v1/notes` | GLO-05 | Implementado (SPEC-14 Fase A) |
 | `config` | `/api/v1/config` | GLO-03 | Implementado |
 | `files` | `/api/v1/files` | PRE-05 (aval), USR-03 (foto) | Implementado (SPEC-03 Fase B2) |
 | `inventory` | `/api/v1/inventory` | PRE-01, PRE-02, PRE-12, PRE-14, PRE-19 | Implementado |
@@ -52,6 +53,8 @@ Las invariantes críticas se garantizan en PostgreSQL: unicidad, `CHECK`, claves
 **API pública de `users` para otros módulos.** `app.modules.users.service.datos_publicos_por_ids(db, ids)` devuelve `{id: DatosPublicosUsuario(id, nombre, apellido)}` en una sola consulta, para mostrar al solicitante en `spaces` y `loans` sin importar el modelo `Usuario` (SPEC-03 Fase A). No filtra por sede ni por estado: quien la llama sólo pasa ids que ya puede mostrar, y nunca la usa para exponer identidades en la disponibilidad.
 
 **Sanciones (USR-09, SPEC-13 Fase A).** Los administradores registran llamados de atención con motivo. Al acumular `sanciones.llamados_por_falta` llamados pendientes (3) se crea una falta, y romper o perder un equipo es una falta directa, sin llamados previos. Al llegar a `sanciones.faltas_para_suspension` faltas vigentes (2) la cuenta se suspende sola por `sanciones.dias_suspension` días (30); con una falta, el administrador también puede suspender. Las faltas cuentan durante el año calendario en que se crearon (hora del laboratorio): el 1 de enero el contador arranca de cero, pero los llamados pendientes y las suspensiones siguen. Una falta directa vigente se puede anular con motivo. Las cantidades son parámetros de `config` (GLO-03). Cada llamado, falta y suspensión se avisa al estudiante por la campanita y por correo. La suspensión usa el estado `SUSPENDIDO` de siempre y queda en `usuarios_historial_estado` con `origen = 'USR-09'`. Para otros módulos, `app.modules.users.service.registrar_llamado_de_atencion(db, usuario_id, motivo=…, orden_id=…, registrado_por_id=…)` registra un llamado en la transacción de quien llama, sin `commit` (C20 de SPEC-05); `registrar_falta_directa(…)`, con los mismos argumentos y el mismo contrato, registra una rotura o pérdida, y `semaforos_por_ids(db, ids)` devuelve el color (`verde`, `amarillo`, `rojo`) de cada estudiante, sin motivos ni cantidades (PRE-20).
+
+**Anotaciones (GLO-05, SPEC-14 Fase A).** Los administradores escriben notas con título, contenido y hasta 10 etiquetas. Una nota es personal (sólo la ve su autor, ni siquiera el Superadministrador) o del equipo (la ven los administradores con jurisdicción sobre su sede; las del Superadministrador pueden ser de ambas sedes). Sólo el autor la edita, con bloqueo optimista por `version` (`409 CONFLICTO_VERSION`); no se borran, se archivan, y el Superadministrador también puede archivar una nota del equipo ajena. Una nota que no se puede ver responde `404 NOTA_NO_ENCONTRADA`.
 
 **Delegación del Superadministrador (GLO-01, SPEC-13 Fase B).** Un Superadministrador titular puede delegar su rol en un Administrador Local hasta una fecha, de a lo sumo `delegacion.max_dias` días (90). Mientras dura, el delegado **es** `SUPERADMIN` sin sede en la base, así que todos los módulos lo tratan igual; al vencer o al revocarse vuelve a `ADMIN_LOCAL` con su sede original. Empezar y terminar cierran sus sesiones. El vencimiento se aplica en el primer pedido del delegado (`401 TOKEN_REVOCADO`), en el login y en `procesar-sanciones`. El delegado no puede delegar ni revocar, cambiar roles hacia o desde `SUPERADMIN`, cambiar el estado de un `SUPERADMIN`, editar los datos de otra cuenta `SUPERADMIN` (correo y contraseña incluidos), dar de alta cuentas `SUPERADMIN` ni editar `delegacion.*`; `ULTIMO_SUPERADMIN` cuenta sólo titulares. `/auth/me` y las respuestas con token suman `delegacion: {vence_en, delegante}` para el aviso del frontend.
 
@@ -179,9 +182,9 @@ Definidas en `.env` (ver [`.env.example`](.env.example)). **Nunca versionar `.en
 
 Fechas y horas de reservas se interpretan en la zona del laboratorio, `America/Argentina/Ushuaia` (dependencia `tzdata`).
 
-Las **reglas operativas** del laboratorio (plazos de préstamo, horario, anticipación mínima, tolerancias) no son variables de entorno: se administran desde el Panel de Parámetros Globales (`/api/v1/config/parametros`) y se siembran con las migraciones `0005` y `0017`.
+Las **reglas operativas** del laboratorio (plazos de préstamo, horario, anticipación mínima, tolerancias) no son variables de entorno: se administran desde el Panel de Parámetros Globales (`/api/v1/config/parametros`) y se siembran con las migraciones `0005`, `0017`, `0024`, `0026` y `0029`. El Superadministrador edita todas; el Administrador Local, sólo el horario de su sede (SPEC-09 RN-85), y cualquier otra clave le responde `403`.
 
-**Horario y correo de contacto por sede (SPEC-09 Fase A).** Cada sede tiene su horario y su correo de contacto: `horario.<sede>.apertura`, `horario.<sede>.cierre` y `contacto.<sede>.email`, con `<sede>` igual a `ushuaia` o `rio_grande`. Los otros módulos los leen con `app.modules.config.service.datos_de_sede(db, sede)` o `datos_de_sedes(db)`, que devuelven `DatosSede(sede, horario_apertura, horario_cierre, correo_contacto)` en una sola consulta y sin `commit` (`correo_contacto` es `None` mientras no se configure). El frontend usa `GET /api/v1/config/sedes`. Las claves globales `horario.apertura` y `horario.cierre` quedan obsoletas y no editables, y se borran cuando `spaces`, `loans` y el portal lean el horario de cada sede (DT-33).
+**Horario y correo de contacto por sede (SPEC-09 Fase A).** Cada sede tiene su horario y su correo de contacto: `horario.<sede>.apertura`, `horario.<sede>.cierre` y `contacto.<sede>.email`, con `<sede>` igual a `ushuaia` o `rio_grande`. Los otros módulos los leen con `app.modules.config.service.datos_de_sede(db, sede)` o `datos_de_sedes(db)`, que devuelven `DatosSede(sede, horario_apertura, horario_cierre, correo_contacto)` en una sola consulta y sin `commit` (`correo_contacto` es `None` mientras no se configure). El frontend usa `GET /api/v1/config/sedes`. Las claves globales `horario.apertura` y `horario.cierre` quedan obsoletas y no editables, y se borran cuando `spaces`, `loans` y el portal lean el horario de cada sede (DT-33). Además del correo de cada sede hay uno general, `contacto.general.email` (SPEC-09 RN-139): lo edita el Superadministrador y se lee con `GET /config/parametros/contacto.general.email`, no con `GET /config/sedes`.
 
 ---
 
@@ -253,10 +256,15 @@ Resumen; el detalle de cada contrato, ejemplo y código de error está en `/docs
 | | `POST /api/v1/users/delegaciones/{id}/revocacion` | Revocar una delegación (titular) |
 | | `GET /api/v1/users/delegaciones` | Delegaciones activas y pasadas (Superadministrador) |
 | | `DELETE /api/v1/users/{id}/foto` | Quitar la foto de una cuenta (el `ADMIN_LOCAL`, sólo de estudiantes y docentes de su sede) |
+| Anotaciones | `GET /api/v1/notes/notas` | Mis notas y las del equipo de mi sede, con búsqueda, etiqueta, visibilidad, "mías" y archivadas |
+| | `POST /api/v1/notes/notas` | Crear una nota personal o del equipo |
+| | `GET`, `PATCH /api/v1/notes/notas/{id}` | Ver o editar (sólo el autor, con `version`) |
+| | `POST`, `DELETE /api/v1/notes/notas/{id}/archivo` | Archivar o desarchivar |
+| | `GET /api/v1/notes/etiquetas` | Etiquetas usadas en las notas visibles, para el autocompletado |
 | Archivos | `POST /api/v1/files/archivos` | Subir el PDF de aval (estudiantes y docentes; multipart: `archivo` y `proposito=AVAL_PRESTAMO`). Queda sin vincular hasta que `loans` lo asocia a la orden |
 | | `GET /api/v1/files/archivos/{id}/contenido` | Descargar un archivo; `404` si no corresponde verlo |
 | Configuración | `GET /api/v1/config/parametros[/{clave}]` | Parámetros operativos |
-| | `PUT /api/v1/config/parametros/{clave}` | Modificar (Superadministrador, con control de versión) |
+| | `PUT /api/v1/config/parametros/{clave}` | Modificar, con control de versión (Superadministrador; el Administrador Local, sólo el horario de su sede) |
 | | `GET /api/v1/config/parametros/{clave}/historial` | Historial de cambios |
 | | `GET /api/v1/config/sedes` | Horario y correo de contacto de cada sede (cualquier usuario autenticado) |
 | Inventario | `GET/POST /api/v1/inventory/categorias` | Categorías del catálogo |
