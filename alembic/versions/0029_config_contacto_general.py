@@ -3,12 +3,12 @@
 Clave ``contacto.general.email`` en ``parametros_globales``, vacía ("sin configurar",
 D-05): la carga el Superadministrador en el panel. No cambia ``GET /config/sedes``.
 
-``0027_notes_init`` y ``0028_audit_parametro`` (SPEC-14, en otras ramas) también cuelgan
-de la ``0026``: la segunda rama en entrar a ``develop`` tiene que reencadenar su
-``down_revision`` para que quede una sola cabeza (plan de SPEC-09 §9.2).
+Va después de ``0027_notes_init`` (SPEC-14 Fase A). ``0028_audit_parametro`` (SPEC-14 Fase C,
+en otra rama) también cuelga de la ``0027``: la segunda rama en entrar a ``develop`` tiene que
+reencadenar su ``down_revision`` para que quede una sola cabeza (plan de SPEC-09 §9.2).
 
 Revision ID: 0029_config_contacto_general
-Revises: 0026_users_delegacion
+Revises: 0027_notes_init
 Create Date: 2026-12-22
 """
 
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0029_config_contacto_general"
-down_revision: Union[str, None] = "0026_users_delegacion"
+down_revision: Union[str, None] = "0027_notes_init"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
