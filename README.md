@@ -187,6 +187,8 @@ Las **reglas operativas** del laboratorio (plazos de préstamo, horario, anticip
 
 **Horario y correo de contacto por sede (SPEC-09 Fase A).** Cada sede tiene su horario y su correo de contacto: `horario.<sede>.apertura`, `horario.<sede>.cierre` y `contacto.<sede>.email`, con `<sede>` igual a `ushuaia` o `rio_grande`. Los otros módulos los leen con `app.modules.config.service.datos_de_sede(db, sede)` o `datos_de_sedes(db)`, que devuelven `DatosSede(sede, horario_apertura, horario_cierre, correo_contacto)` en una sola consulta y sin `commit` (`correo_contacto` es `None` mientras no se configure). El frontend usa `GET /api/v1/config/sedes`. Las claves globales `horario.apertura` y `horario.cierre` quedan obsoletas y no editables, y se borran cuando `spaces`, `loans` y el portal lean el horario de cada sede (DT-33).
 
+**Días hábiles (SPEC-15, GLO-03, PRE-06).** `config` guarda feriados, asuetos y cierres por sede. Los otros módulos los leen desde `app.modules.config.calendario`: `dia_no_habil(db, sede, dia)` devuelve el motivo o `None`; `dias_no_habiles(db, sede, desde, hasta)`, un diccionario `fecha → motivo`; `siguiente_dia_habil(db, sede, dia)`, la primera fecha hábil posterior. No hacen `commit` y emiten a lo sumo dos consultas. Los sábados y domingos no son hábiles salvo que `atencion.fines_de_semana` sea verdadero (migración `0030`). **`loans` todavía no aplica la regla** (CD-01 de SPEC-15).
+
 **Auditoría (SPEC-14 Fase C, USR-08).** `audit` no tiene tablas: une lo que cada módulo devuelve con su función `movimientos(db, *, sedes, desde, hasta, persona_id=None, antes_de=None, limite=50)`, según el contrato de `app/core/auditoria.py`. Para sumar `loans` o `spaces` alcanza con definir esa función en su `service.py`: `audit` la encuentra sola y deja de informar el módulo en `fuentes_pendientes`. El `resumen` de un movimiento nunca lleva DNI, email, teléfono ni contraseñas. El rango máximo de una consulta es el parámetro `auditoria.max_dias_consulta` (90 días, migración `0028`).
 
 ---
@@ -272,6 +274,11 @@ Resumen; el detalle de cada contrato, ejemplo y código de error está en `/docs
 | | `PUT /api/v1/config/parametros/{clave}` | Modificar (Superadministrador, con control de versión) |
 | | `GET /api/v1/config/parametros/{clave}/historial` | Historial de cambios |
 | | `GET /api/v1/config/sedes` | Horario y correo de contacto de cada sede (cualquier usuario autenticado) |
+| | `GET /api/v1/config/dias-no-habiles?sede=…&desde=…&hasta=…` | Feriados, asuetos, cierres y fines de semana, un ítem por día; hasta 366 días (cualquier usuario autenticado) |
+| | `GET /api/v1/config/dias-no-habiles/registros?anio=…` | Registros del año, de las dos sedes y con los anulados (administradores) |
+| | `POST /api/v1/config/dias-no-habiles/registros` | Cargar uno; `sede: null` es "las dos". El `ADMIN_LOCAL`, sólo para su sede |
+| | `POST /api/v1/config/dias-no-habiles/registros/lote` | Feriados y asuetos de un año, todo o nada; repetirla no duplica (Superadministrador) |
+| | `PATCH /api/v1/config/dias-no-habiles/registros/{id}/anulacion` | Anular: deja de contar y se conserva |
 | Inventario | `GET/POST /api/v1/inventory/categorias` | Categorías del catálogo |
 | | `GET /api/v1/inventory/equipamiento[/{id}]` | Catálogo con filtros `sede`, `categoria`, `q`. Estudiantes y docentes reciben una vista reducida (sin unidades ni series); `incluir_inactivos` sólo para administradores |
 | | `GET /api/v1/inventory/equipamiento/{id}/disponibilidad?desde=…&hasta=…` | Unidades libres por día (PRE-01, SPEC-04 §5.4): rango de hasta 62 días desde hoy, sólo cantidades; el `SUPERADMIN` indica `sede`. Usa el mismo criterio que `POST /loans/ordenes` |
