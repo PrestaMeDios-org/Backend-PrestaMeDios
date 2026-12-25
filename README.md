@@ -201,7 +201,7 @@ curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer <access_token>"
 
 En Swagger (`/docs`) usar el botón **Authorize** y pegar el `access_token`.
 
-**Renovación de la sesión.** El token dura `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` (30) y lleva el claim `auth_time` con el momento del login. Mientras el usuario trabaja, el frontend lo cambia por uno nuevo con `POST /api/v1/auth/renovar`, que conserva `auth_time`; pasadas `JWT_SESION_MAX_HORAS` (8) desde el login responde `401 TOKEN_SESION_MAXIMA`. Sin actividad, el token vence y se vuelve al login. No hay refresh token ni cookies: el token sigue en `sessionStorage` y cerrar la pestaña cierra la sesión (ADR-015). `POST /api/v1/auth/me/sesiones/cerrar` cierra las sesiones abiertas en otras computadoras.
+**Renovación de la sesión.** El token dura `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` (30) y lleva el claim `auth_time` con el momento del login. Mientras el usuario trabaja, el frontend lo cambia por uno nuevo con `POST /api/v1/auth/renovar`, que conserva `auth_time`; pasadas `JWT_SESION_MAX_HORAS` (8) desde el login responde `401 TOKEN_SESION_MAXIMA`. Sin actividad, el token vence y se vuelve al login. No hay refresh token ni cookies: el token sigue en `sessionStorage` y cerrar la pestaña cierra la sesión (ADR-015). `POST /api/v1/auth/me/sesiones/cerrar` cierra las sesiones abiertas en otras computadoras. Cada token lleva además el claim `sid`, que identifica la sesión y se conserva al renovar: `POST /api/v1/auth/logout` cierra en el servidor esa sesión y todas las copias de la pestaña (tabla `sesiones_cerradas`), sin tocar las sesiones de otros dispositivos; después, sus tokens responden `401 TOKEN_SESION_CERRADA` (SPEC-12 Fase B).
 
 **Recuperar la contraseña (USR-02).** `POST /api/v1/auth/recuperacion` con `{"email"}` responde siempre el mismo `202`, exista o no la cuenta, y sólo manda el correo a cuentas activas. El enlace es `{FRONTEND_URL}/#/restablecer?token=…` (el token va en el fragmento, que el navegador no manda al servidor) y vence a los `RECUPERACION_VIGENCIA_MINUTOS`. El frontend manda el token y la contraseña nueva a `POST /api/v1/auth/recuperacion/confirmar`; eso cierra todas las sesiones y no inicia una nueva.
 
@@ -213,7 +213,7 @@ docker run -d --name mailpit -p 1025:1025 -p 8025:8025 axllent/mailpit
 
 Con `SMTP_HOST=localhost`, `SMTP_PORT=1025` y `SMTP_TLS=ninguno` en el `.env`, los correos se ven en http://localhost:8025. Otros módulos mandan correos con `app.core.email.enviar_correo(TipoCorreo.<TIPO>, destinatario, contexto)`; cada tipo tiene su plantilla en `app/core/plantillas_correo/` (`notifications` usa `TipoCorreo.NOTIFICACION` con `titulo` y `mensaje`).
 
-**Errores.** Los errores de negocio responden `{"detail": "<mensaje>", "code": "<CODIGO>"}` (p. ej. `CUENTA_PENDIENTE_APROBACION`, `SEDE_FUERA_DE_ALCANCE`, `TOKEN_REVOCADO`); los de validación usan el formato estándar de FastAPI (`422`).
+**Errores.** Los errores de negocio responden `{"detail": "<mensaje>", "code": "<CODIGO>"}` (p. ej. `CUENTA_PENDIENTE_APROBACION`, `SEDE_FUERA_DE_ALCANCE`, `TOKEN_REVOCADO`, `TOKEN_SESION_CERRADA`); los de validación usan el formato estándar de FastAPI (`422`).
 
 ---
 
@@ -228,6 +228,7 @@ Resumen; el detalle de cada contrato, ejemplo y código de error está en `/docs
 | | `GET /api/v1/auth/me` · `PATCH /api/v1/auth/me` | Perfil propio; editar teléfono y email |
 | | `POST /api/v1/auth/me/password` | Cambiar la contraseña (emite un token nuevo) |
 | | `POST /api/v1/auth/renovar` | Cambiar el token vigente por uno nuevo, sin pasar el tope de `JWT_SESION_MAX_HORAS` desde el login |
+| | `POST /api/v1/auth/logout` | Cerrar esta sesión en el servidor y en todas las copias de la pestaña (`204`; SPEC-12) |
 | | `POST /api/v1/auth/me/sesiones/cerrar` | Cerrar todas mis sesiones (devuelve un token nuevo para la pestaña actual) |
 | | `POST /api/v1/auth/recuperacion` · `POST /api/v1/auth/recuperacion/confirmar` | Pedir el enlace para restablecer la contraseña y confirmarlo (públicos) |
 | | `PUT /api/v1/auth/me/foto` · `DELETE /api/v1/auth/me/foto` | Subir, reemplazar o quitar la foto de perfil (multipart, campo `archivo`; JPEG, PNG o WebP) |

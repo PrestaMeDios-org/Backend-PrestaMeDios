@@ -165,6 +165,21 @@ class TestCerrarSesiones:  # AC-94, RN-69, D-14
         assert claims["tv"] == 1
         assert claims["auth_time"] == inicio  # no estira el tope de RN-66
 
+    async def test_pasado_el_tope(self, client, db, crear_usuario):  # RN-66
+        u = await crear_usuario()
+        vieja = _token(u, auth_time=_epoch(-_tope() - timedelta(minutes=1)))
+        r = await client.post(CERRAR, headers=_bearer(vieja))
+        assert r.status_code == 401 and r.json()["code"] == "TOKEN_SESION_MAXIMA"
+        assert r.headers["www-authenticate"] == "Bearer"
+        # Rechazado antes de tocar la cuenta: no expulsa a las demás sesiones.
+        await db.refresh(u)
+        assert u.token_version == 0
+
+    async def test_justo_antes_del_tope(self, client, crear_usuario):  # RN-66
+        u = await crear_usuario()
+        token = _token(u, auth_time=_epoch(-_tope() + timedelta(minutes=1)))
+        assert (await client.post(CERRAR, headers=_bearer(token))).status_code == 200
+
     async def test_con_cambio_de_password_pendiente(self, client, db, crear_usuario):
         # SPEC-02 RN-33: con el cambio obligatorio pendiente sólo se cambia la contraseña.
         u = await crear_usuario()
