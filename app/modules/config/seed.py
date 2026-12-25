@@ -1,9 +1,10 @@
-"""Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4).
+"""Parámetros semilla del reglamento vigente (SPEC-01 §11.2, SPEC-09 §4.2, SPEC-13 §4, SPEC-14 §6.1).
 
 Refleja el estado de ``parametros_globales`` después de la última migración que
-toca parámetros (hoy ``0026_users_delegacion``): con esta lista se siembra la base de
+toca parámetros (hoy ``0028_audit_parametro``): con esta lista se siembra la base de
 tests. Las migraciones guardan una copia congelada al crearse y
-``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024`` y ``0026`` den esta lista.
+``tests/config/test_semilla.py`` verifica que ``0005``, ``0017``, ``0024``, ``0026`` y
+``0028`` den esta lista.
 Una clave nueva se agrega con una migración nueva.
 """
 
@@ -203,5 +204,15 @@ PARAMETROS_SEMILLA: list[ParametroSemilla] = [
         "unidad": "días",
         "valor_min": 1,
         "valor_max": 180,
+    },
+    # ── SPEC-14 · auditoría global (USR-08, GLO-03) ──
+    {
+        "clave": "auditoria.max_dias_consulta",
+        "tipo": "ENTERO",
+        "valor": 90,
+        "descripcion": "Rango máximo de fechas de una consulta de la auditoría (USR-08).",
+        "unidad": "días",
+        "valor_min": 1,
+        "valor_max": 366,
     },
 ]
