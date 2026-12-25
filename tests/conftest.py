@@ -9,6 +9,7 @@
 
 import itertools
 import os
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
@@ -216,6 +217,7 @@ def auth(usuario: Usuario) -> dict[str, str]:
         rol=datos["rol"],
         sede=datos["sede"],
         token_version=datos["token_version"],
+        sid=str(uuid.uuid4()),
     )
     return {"Authorization": f"Bearer {token}"}
 
