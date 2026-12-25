@@ -16,6 +16,7 @@ from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auditoria import Movimiento, TipoMovimiento, condiciones_de_rango
 from app.core.enums import SedeEnum, TipoParametro
 from app.core.errors import AppError
 from app.modules.config.models import ParametroGlobal, ParametroGlobalHistorial
@@ -345,3 +346,61 @@ async def datos_de_sede(db: AsyncSession, sede: SedeEnum) -> DatosSede:
 async def datos_de_sedes(db: AsyncSession) -> dict[SedeEnum, DatosSede]:
     """Lo mismo que ``datos_de_sede`` para todas las sedes, en el orden de ``SedeEnum``."""
     return await _leer_sedes(db, list(SedeEnum))
+
+
+# ── Auditoría global (USR-08, SPEC-14 §6.2) ──────────────────────────────────
+
+
+def _legible(valor: Any) -> str:
+    if isinstance(valor, bool):
+        return "sí" if valor else "no"
+    return str(valor)
+
+
+async def movimientos(
+    db: AsyncSession,
+    *,
+    sedes: list[SedeEnum] | None,
+    desde: datetime,
+    hasta: datetime,
+    persona_id: int | None = None,
+    antes_de: datetime | None = None,
+    limite: int = 50,
+) -> list[Movimiento]:
+    """Cambios de parámetros, con el contrato de ``app/core/auditoria.py``.
+
+    No tienen sede: sólo los ve el ``SUPERADMIN`` (RN-130). De un correo de contacto se dice
+    que cambió, sin el valor (RN-133).
+    """
+    if sedes is not None:
+        return []
+    H = ParametroGlobalHistorial
+    stmt = (
+        select(H, ParametroGlobal.unidad)
+        .join(ParametroGlobal, ParametroGlobal.clave == H.clave)
+        .where(*condiciones_de_rango(H.created_at, desde, hasta, antes_de))
+        .order_by(H.created_at.desc(), H.id.desc())
+        .limit(limite)
+    )
+    if persona_id is not None:
+        stmt = stmt.where(H.actor_id == persona_id)
+
+    def _resumen(fila: ParametroGlobalHistorial, unidad: str | None) -> str:
+        if fila.clave.startswith("contacto."):
+            return "Cambió el valor."
+        cambio = f"de {_legible(fila.valor_anterior)} a {_legible(fila.valor_nuevo)}"
+        return f"Cambió el valor {cambio}{f' ({unidad})' if unidad else ''}."
+
+    return [
+        Movimiento(
+            fecha=fila.created_at,
+            tipo=TipoMovimiento.PARAMETRO,
+            sede=None,
+            actor_id=fila.actor_id,
+            afectado=fila.clave,
+            resumen=_resumen(fila, unidad),
+            referencia=None,
+            clave_orden=fila.id,
+        )
+        for fila, unidad in (await db.execute(stmt)).all()
+    ]

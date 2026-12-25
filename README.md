@@ -38,6 +38,7 @@ Las invariantes críticas se garantizan en PostgreSQL: unicidad, `CHECK`, claves
 | --- | --- | --- | --- |
 | `users` | `/api/v1/auth`, `/api/v1/users` | USR-01, USR-02, USR-03, USR-04, USR-05, USR-09, GLO-01 (con la delegación temporal) | Implementado |
 | `notes` | `/api/v1/notes` | GLO-05 | Implementado (SPEC-14 Fase A) |
+| `audit` | `/api/v1/audit` | USR-08 | Implementado (SPEC-14 Fase C) para cuentas, sanciones, delegaciones y parámetros; faltan las fuentes de `loans` y `spaces` |
 | `config` | `/api/v1/config` | GLO-03 | Implementado |
 | `files` | `/api/v1/files` | PRE-05 (aval), USR-03 (foto) | Implementado (SPEC-03 Fase B2) |
 | `inventory` | `/api/v1/inventory` | PRE-01, PRE-02, PRE-12, PRE-14, PRE-19 | Implementado |
@@ -186,6 +187,8 @@ Las **reglas operativas** del laboratorio (plazos de préstamo, horario, anticip
 
 **Horario y correo de contacto por sede (SPEC-09 Fase A).** Cada sede tiene su horario y su correo de contacto: `horario.<sede>.apertura`, `horario.<sede>.cierre` y `contacto.<sede>.email`, con `<sede>` igual a `ushuaia` o `rio_grande`. Los otros módulos los leen con `app.modules.config.service.datos_de_sede(db, sede)` o `datos_de_sedes(db)`, que devuelven `DatosSede(sede, horario_apertura, horario_cierre, correo_contacto)` en una sola consulta y sin `commit` (`correo_contacto` es `None` mientras no se configure). El frontend usa `GET /api/v1/config/sedes`. Las claves globales `horario.apertura` y `horario.cierre` quedan obsoletas y no editables, y se borran cuando `spaces`, `loans` y el portal lean el horario de cada sede (DT-33).
 
+**Auditoría (SPEC-14 Fase C, USR-08).** `audit` no tiene tablas: une lo que cada módulo devuelve con su función `movimientos(db, *, sedes, desde, hasta, persona_id=None, antes_de=None, limite=50)`, según el contrato de `app/core/auditoria.py`. Para sumar `loans` o `spaces` alcanza con definir esa función en su `service.py`: `audit` la encuentra sola y deja de informar el módulo en `fuentes_pendientes`. El `resumen` de un movimiento nunca lleva DNI, email, teléfono ni contraseñas. El rango máximo de una consulta es el parámetro `auditoria.max_dias_consulta` (90 días, migración `0028`).
+
 ---
 
 ## Autenticación
@@ -261,6 +264,8 @@ Resumen; el detalle de cada contrato, ejemplo y código de error está en `/docs
 | | `GET`, `PATCH /api/v1/notes/notas/{id}` | Ver o editar (sólo el autor, con `version`) |
 | | `POST`, `DELETE /api/v1/notes/notas/{id}/archivo` | Archivar o desarchivar |
 | | `GET /api/v1/notes/etiquetas` | Etiquetas usadas en las notas visibles, para el autocompletado |
+| Auditoría | `GET /api/v1/audit/movimientos?desde=…&hasta=…` | Quién hizo qué y cuándo, del más nuevo al más viejo (administradores; el `ADMIN_LOCAL`, su sede). Filtros `sede`, `tipo` (repetible) y `persona_id`; páginas con `limit` y `antes_de` (el `siguiente` anterior). Fechas con zona horaria |
+| | `GET /api/v1/audit/movimientos.csv` | Lo mismo en CSV, hasta 10 000 filas (UTF-8 con BOM, separado por `;`) |
 | Archivos | `POST /api/v1/files/archivos` | Subir el PDF de aval (estudiantes y docentes; multipart: `archivo` y `proposito=AVAL_PRESTAMO`). Queda sin vincular hasta que `loans` lo asocia a la orden |
 | | `GET /api/v1/files/archivos/{id}/contenido` | Descargar un archivo; `404` si no corresponde verlo |
 | Configuración | `GET /api/v1/config/parametros[/{clave}]` | Parámetros operativos |
