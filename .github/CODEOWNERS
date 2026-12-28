@@ -1,0 +1,28 @@
+# Rutas sensibles: un PR que toque alguna necesita la aprobación de otro integrante.
+# Lo que no figura acá va con la CI en verde y /verify, desde que rija la enmienda
+# 2.0.0 de la Constitución (Docs-PrestaMeDios/AGENTS.md §4.1).
+#
+# - Alcanza con la aprobación de uno. El autor del PR no puede aprobar el suyo.
+# - GitHub lee este archivo de la rama base del PR.
+# - Si dos patrones coinciden, vale el último.
+
+# La CI y este archivo
+/.github/                       @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+
+# Autenticación, permisos, sedes y datos personales
+/app/core/deps.py               @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/core/security.py           @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/core/settings.py           @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/modules/users/models.py    @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/modules/users/router.py    @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/modules/users/service.py   @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/modules/files/router.py    @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/app/modules/files/service.py   @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+
+# Las migraciones (/alembic/) no figuran a propósito: las cubren la CI y /verify.
+# Revisarlo cuando haya datos reales instalados.
+
+# Producción y copias de seguridad
+/deploy/                        @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/compose.prod.yaml              @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
+/Dockerfile                     @Facunique @MatiAraujo @Xesderte @Farvi-1986 @getJota
