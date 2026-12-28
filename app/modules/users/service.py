@@ -994,7 +994,8 @@ async def registrar_llamado_de_atencion(
     """Registra un llamado de atención (USR-09) en la transacción del llamador (C20).
 
     No hace ``commit``; aplica la conversión en falta y la suspensión automática y deja
-    los avisos. ``ValueError`` si el usuario no es un estudiante activo o suspendido.
+    los avisos. ``ValueError`` si el usuario no es un estudiante o docente activo o
+    suspendido.
     Ver ``users.sanciones.registrar_llamado_de_atencion``.
     """
     from app.modules.users import sanciones
@@ -1025,9 +1026,10 @@ async def registrar_falta_directa(
 
 
 async def semaforos_por_ids(db: AsyncSession, ids: Iterable[int]) -> dict[int, str]:
-    """Color disciplinario (``verde``, ``amarillo``, ``rojo``) de cada estudiante (RN-107).
+    """Color disciplinario (``verde``, ``amarillo``, ``rojo``) de cada estudiante o docente.
 
-    Sin motivos ni cantidades (P6); omite los ids que no son de estudiantes.
+    Sin motivos ni cantidades (P6); omite los ids de otros roles (RN-107). Para mostrárselo a un
+    docente, que sólo ve estudiantes, está ``GET /users/disciplina/semaforos``.
     """
     from app.modules.users import sanciones
 

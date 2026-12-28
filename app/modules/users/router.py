@@ -349,7 +349,7 @@ async def mi_disciplina(
 @users_router.get(
     "/disciplina/semaforos",
     response_model=dict[str, Semaforo],
-    summary="Semáforo disciplinario de varios estudiantes",
+    summary="Semáforo disciplinario de varias cuentas",
     responses=error_responses(401, 403, 422),
 )
 async def semaforos(
@@ -364,8 +364,9 @@ async def semaforos(
     ),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """Sólo el color (USR-09, RN-107). Los ids fuera de la sede del actor o que no son de
-    estudiantes se omiten, sin ``403`` ni ``404``, para no revelar su existencia (P6)."""
+    """Sólo el color (USR-09, RN-107). Los ids fuera de la sede del actor o de
+    administradores se omiten, sin ``403`` ni ``404``, para no revelar su existencia (P6). Un
+    docente recibe sólo los de estudiantes."""
     colores = await sanciones.semaforos_en_alcance(db, actor, (int(i) for i in ids.split(",")))
     return {str(uid): color for uid, color in colores.items()}
 
@@ -440,11 +441,11 @@ async def registrar_llamado(
     actor: Usuario = Depends(_solo_admins),
     db: AsyncSession = Depends(get_db),
 ) -> ResultadoLlamadoResponse:
-    """Llamado a un estudiante de la jurisdicción del actor (USR-09, RN-100).
+    """Llamado a un estudiante o docente de la jurisdicción del actor (USR-09, RN-100).
 
     Al llegar a ``sanciones.llamados_por_falta`` pendientes se crea una falta, y al llegar
     a ``sanciones.faltas_para_suspension`` faltas vigentes la cuenta se suspende sola
-    (RN-101, RN-104). Cada evento se avisa al estudiante (RN-110).
+    (RN-101, RN-104). Cada evento se le avisa por campanita y correo (RN-110).
     """
     resultado = await sanciones.registrar_llamado(
         db, actor, usuario_id, motivo=payload.motivo, orden_id=payload.orden_id
@@ -488,10 +489,10 @@ async def registrar_falta(
     actor: Usuario = Depends(_solo_admins),
     db: AsyncSession = Depends(get_db),
 ) -> ResultadoFaltaResponse:
-    """Falta sin llamados previos a un estudiante de la jurisdicción del actor (USR-09, RN-137).
+    """Falta sin llamados previos a un estudiante o docente de la jurisdicción (USR-09, RN-137).
 
     No toca los llamados pendientes. Al llegar a ``sanciones.faltas_para_suspension`` faltas
-    vigentes la cuenta se suspende sola (RN-104). Se avisa al estudiante (RN-110).
+    vigentes la cuenta se suspende sola (RN-104). Se le avisa por campanita y correo (RN-110).
     """
     resultado = await sanciones.registrar_falta(
         db, actor, usuario_id, motivo=payload.motivo, orden_id=payload.orden_id
@@ -546,7 +547,7 @@ async def suspender_por_sancion(
 @users_router.get(
     "/{usuario_id}/disciplina",
     response_model=DisciplinaResponse,
-    summary="Historial disciplinario de un estudiante",
+    summary="Historial disciplinario de un estudiante o docente",
     responses=error_responses(401, 403, 404),
 )
 async def disciplina(
