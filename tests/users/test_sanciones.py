@@ -148,7 +148,7 @@ class TestRegistrar:  # RN-100, RN-110
 
     @pytest.mark.parametrize(
         ("rol", "sede"),
-        [(R.ESTUDIANTE, RG), (R.DOCENTE, U), (R.ADMIN_LOCAL, U), (R.SUPERADMIN, None)],
+        [(R.ESTUDIANTE, RG), (R.DOCENTE, RG), (R.ADMIN_LOCAL, U), (R.SUPERADMIN, None)],
     )
     async def test_fuera_de_alcance_responde_404(  # AC-140, P6
         self, client, db, crear_usuario, rol, sede
@@ -374,9 +374,10 @@ class TestFaltaDirecta:  # RN-137
         ("rol", "sede", "estado"),
         [
             (R.ESTUDIANTE, RG, EstadoCuenta.ACTIVO),
-            (R.DOCENTE, U, EstadoCuenta.ACTIVO),
+            (R.DOCENTE, RG, EstadoCuenta.ACTIVO),
             (R.ADMIN_LOCAL, U, EstadoCuenta.ACTIVO),
             (R.ESTUDIANTE, U, EstadoCuenta.INACTIVO),
+            (R.DOCENTE, U, EstadoCuenta.INACTIVO),
         ],
     )
     async def test_fuera_de_alcance_responde_404(  # AC-191, P6
@@ -801,6 +802,77 @@ class TestLecturas:  # RN-107, P6
         assert r.status_code == 404
 
 
+class TestDocentes:  # RN-100, Q-06
+    """Las sanciones valen igual para un docente."""
+
+    @pytest.fixture
+    async def docente(self, crear_usuario):
+        return await crear_usuario(R.DOCENTE, U)
+
+    async def test_tres_llamados_y_una_rotura_suspenden(  # AC-209
+        self, client, db, escenario, docente
+    ):
+        admin, _ = escenario
+        await _llamar_n(client, admin, docente.id, 3)
+        r = await _romper(client, admin, docente.id)
+
+        assert r.status_code == 201, r.text
+        assert r.json()["suspendido_hasta"] is not None
+        await db.refresh(docente)
+        assert docente.estado == EstadoCuenta.SUSPENDIDO
+        assert await _avisos(db, docente.id) == [
+            *["LLAMADO_ATENCION"] * 3, *["SANCION_FALTA"] * 2, "SANCION_SUSPENSION",
+        ]
+
+    async def test_suspension_decidida(self, client, escenario, docente):  # AC-209
+        admin, _ = escenario
+        assert (await _suspender(client, admin, docente.id)).status_code == 409
+        await _romper(client, admin, docente.id)
+        r = await _suspender(client, admin, docente.id)
+        assert r.status_code == 200, r.text
+        assert r.json()["estado"] == "SUSPENDIDO"
+        assert r.json()["estado_disciplinario"] == "rojo"
+
+    async def test_anular_una_falta(self, client, escenario, docente):  # AC-209
+        admin, _ = escenario
+        falta = (await _romper(client, admin, docente.id)).json()["falta"]
+        r = await _anular_falta(client, admin, docente.id, falta["id"])
+        assert r.status_code == 200 and r.json()["vigente"] is False
+
+    async def test_ficha_directorio_e_historial_propio(self, client, escenario, docente):  # AC-209
+        admin, _ = escenario
+        await _llamar(client, admin, docente.id)
+
+        ficha = await client.get(f"{BASE}/{docente.id}/disciplina", headers=auth(admin))
+        assert ficha.status_code == 200 and ficha.json()["semaforo"] == "amarillo"
+        pagina = (await client.get(BASE, headers=auth(admin))).json()
+        colores = {u["id"]: u["estado_disciplinario"] for u in pagina["items"]}
+        assert colores[docente.id] == "amarillo"
+        propio = await client.get(f"{BASE}/me/disciplina", headers=auth(docente))
+        assert propio.status_code == 200 and len(propio.json()["llamados"]) == 1
+        assert "registrado_por_id" not in propio.json()["llamados"][0]  # P6
+
+    async def test_un_docente_no_ve_el_semaforo_de_otro(  # AC-210, Q-11
+        self, client, crear_usuario, escenario, docente
+    ):
+        admin, alumno = escenario
+        colega = await crear_usuario(R.DOCENTE, U)
+        await _llamar(client, admin, colega.id)
+        ids = {"ids": f"{alumno.id},{colega.id},{docente.id}"}
+        url = f"{BASE}/disciplina/semaforos"
+
+        visto = await client.get(url, params=ids, headers=auth(docente))
+        assert visto.json() == {str(alumno.id): "verde"}
+        del_admin = await client.get(url, params=ids, headers=auth(admin))
+        assert del_admin.json() == {
+            str(alumno.id): "verde", str(colega.id): "amarillo", str(docente.id): "verde",
+        }
+
+    async def test_registro_desde_otro_modulo(self, db, docente):  # AC-209, §5.4
+        resultado = await registrar_llamado_de_atencion(db, docente.id, motivo="Demora")
+        assert resultado.estado.llamados_pendientes == 1
+
+
 class TestInterfazPublica:  # §5.4, C20
     async def test_sin_commit_el_rollback_deshace_todo(self, db, escenario):  # AC-152
         admin, alumno = escenario
@@ -824,7 +896,7 @@ class TestInterfazPublica:  # §5.4, C20
         await db.refresh(alumno)
         assert alumno.estado == EstadoCuenta.ACTIVO and alumno.suspendido_hasta is None
 
-    @pytest.mark.parametrize(("rol", "motivo"), [(R.DOCENTE, "x"), (R.ESTUDIANTE, "  ")])
+    @pytest.mark.parametrize(("rol", "motivo"), [(R.ADMIN_LOCAL, "x"), (R.ESTUDIANTE, "  ")])
     async def test_falta_directa_invalida(self, db, crear_usuario, rol, motivo):  # §5.4, EC-70
         usuario = await crear_usuario(rol, U)
         with pytest.raises(ValueError):
@@ -844,18 +916,23 @@ class TestInterfazPublica:  # §5.4, C20
         )
         assert historial.actor_id is None
 
-    async def test_no_estudiante_es_error_del_llamador(self, db, crear_usuario):  # EC-70
-        docente = await crear_usuario(R.DOCENTE, U)
+    async def test_administrador_es_error_del_llamador(self, db, crear_usuario):  # EC-70
+        admin = await crear_usuario(R.ADMIN_LOCAL, U)
         with pytest.raises(ValueError):
-            await registrar_llamado_de_atencion(db, docente.id, motivo="x")
+            await registrar_llamado_de_atencion(db, admin.id, motivo="x")
         assert await _contar(db, LlamadoAtencion) == 0
 
     async def test_semaforos_por_ids(self, db, crear_usuario, escenario):  # RN-107
         admin, alumno = escenario
         suspendido = await crear_usuario(R.ESTUDIANTE, RG, EstadoCuenta.SUSPENDIDO)
         limpio = await crear_usuario(R.ESTUDIANTE, RG)
+        docente = await crear_usuario(R.DOCENTE, U)
         await registrar_llamado_de_atencion(db, alumno.id, motivo="Demora")
         await db.commit()
-        colores = await semaforos_por_ids(db, [alumno.id, suspendido.id, limpio.id, admin.id])
-        assert colores == {alumno.id: "amarillo", suspendido.id: "rojo", limpio.id: "verde"}
+        colores = await semaforos_por_ids(
+            db, [alumno.id, suspendido.id, limpio.id, docente.id, admin.id]
+        )
+        assert colores == {
+            alumno.id: "amarillo", suspendido.id: "rojo", limpio.id: "verde", docente.id: "verde",
+        }
         assert await semaforos_por_ids(db, []) == {}

@@ -41,6 +41,8 @@ Semaforo = Literal["verde", "amarillo", "rojo"]
 ORIGEN_SANCION = "USR-09"
 MOTIVO_SUSPENSION_AUTOMATICA = "Suspensión automática por acumulación de faltas (USR-09)."
 _ESTADOS_SANCIONABLES = (E.ACTIVO, E.SUSPENDIDO)
+ROLES_SANCIONABLES = frozenset({RolUsuario.ESTUDIANTE, RolUsuario.DOCENTE})
+"""Quiénes piden equipos y espacios, y por eso pueden recibir sanciones (RN-100, Q-06)."""
 
 
 def _ahora() -> datetime:
@@ -269,7 +271,7 @@ def _motivo_valido(motivo: str) -> str:
 
 
 async def _bloquear_sancionable(db: AsyncSession, usuario_id: int) -> Usuario:
-    """Bloquea la fila (RN-109) o lanza ``ValueError`` si no es un estudiante sancionable."""
+    """Bloquea la fila (RN-109) o lanza ``ValueError`` si no es un estudiante o docente sancionable."""
     usuario = await db.scalar(
         select(Usuario)
         .where(Usuario.id == usuario_id)
@@ -278,10 +280,12 @@ async def _bloquear_sancionable(db: AsyncSession, usuario_id: int) -> Usuario:
     )
     if (
         usuario is None
-        or usuario.rol != RolUsuario.ESTUDIANTE
+        or usuario.rol not in ROLES_SANCIONABLES
         or usuario.estado not in _ESTADOS_SANCIONABLES
     ):
-        raise ValueError(f"El usuario {usuario_id} no es un estudiante sancionable (USR-09).")
+        raise ValueError(
+            f"El usuario {usuario_id} no es un estudiante o docente sancionable (USR-09)."
+        )
     return usuario
 
 
@@ -300,7 +304,7 @@ async def registrar_llamado_de_atencion(
     - Llama a ``crear_notificacion`` con los avisos que correspondan (RN-110).
     - No valida jurisdicción: quien llama ya operó sobre una orden de ese usuario.
     - Lanza ``ValueError`` antes de escribir si el usuario no existe, no es un estudiante
-      activo o suspendido, o el motivo es inválido (EC-70).
+      o docente activo o suspendido, o el motivo es inválido (EC-70).
     """
     motivo = _motivo_valido(motivo)
     usuario = await _bloquear_sancionable(db, usuario_id)
@@ -401,12 +405,12 @@ async def registrar_falta_directa(
 # ── Operaciones de los administradores ───────────────────────────────────────
 
 
-async def _estudiante_en_alcance(db: AsyncSession, actor: Usuario, usuario_id: int) -> Usuario:
+async def _sancionable_en_alcance(db: AsyncSession, actor: Usuario, usuario_id: int) -> Usuario:
     """RN-100: fuera de jurisdicción o de otro rol, ``404`` como el resto de ``users`` (P6)."""
     objetivo = await db.get(Usuario, usuario_id)
     if (
         objetivo is None
-        or objetivo.rol != RolUsuario.ESTUDIANTE
+        or objetivo.rol not in ROLES_SANCIONABLES
         or not _en_jurisdiccion(actor, objetivo)
     ):
         raise usuario_no_encontrado()
@@ -422,7 +426,7 @@ async def registrar_llamado(
     orden_id: int | None,
 ) -> ResultadoLlamado:
     """``POST /users/{id}/llamados``: valida jurisdicción, registra y confirma (RN-100)."""
-    objetivo = await _estudiante_en_alcance(db, actor, usuario_id)
+    objetivo = await _sancionable_en_alcance(db, actor, usuario_id)
     if objetivo.estado not in _ESTADOS_SANCIONABLES:
         raise usuario_no_encontrado()
     resultado = await registrar_llamado_de_atencion(
@@ -437,7 +441,7 @@ async def anular_llamado(
     db: AsyncSession, actor: Usuario, usuario_id: int, llamado_id: int, motivo: str
 ) -> LlamadoAtencion:
     """Anula un llamado pendiente; guarda quién y por qué (RN-106, D-06)."""
-    await _estudiante_en_alcance(db, actor, usuario_id)
+    await _sancionable_en_alcance(db, actor, usuario_id)
     await _bloquear(db, usuario_id)  # RN-109
     llamado = await db.get(LlamadoAtencion, llamado_id, populate_existing=True)
     if llamado is None or llamado.usuario_id != usuario_id:
@@ -467,7 +471,7 @@ async def registrar_falta(
     orden_id: int | None,
 ) -> ResultadoFalta:
     """``POST /users/{id}/faltas``: valida jurisdicción, registra y confirma (RN-137)."""
-    objetivo = await _estudiante_en_alcance(db, actor, usuario_id)
+    objetivo = await _sancionable_en_alcance(db, actor, usuario_id)
     if objetivo.estado not in _ESTADOS_SANCIONABLES:
         raise usuario_no_encontrado()
     resultado = await registrar_falta_directa(
@@ -481,7 +485,7 @@ async def anular_falta(
     db: AsyncSession, actor: Usuario, usuario_id: int, falta_id: int, motivo: str
 ) -> "VistaFalta":
     """Anula una falta directa vigente; guarda quién y por qué (RN-138, D-16)."""
-    await _estudiante_en_alcance(db, actor, usuario_id)
+    await _sancionable_en_alcance(db, actor, usuario_id)
     await _bloquear(db, usuario_id)  # RN-109
     falta = await db.get(Falta, falta_id, populate_existing=True)
     if falta is None or falta.usuario_id != usuario_id:
@@ -508,7 +512,7 @@ async def suspender_por_sancion(
     db: AsyncSession, actor: Usuario, usuario_id: int, motivo: str
 ) -> Usuario:
     """Suspensión decidida por el administrador con al menos una falta vigente (RN-103)."""
-    await _estudiante_en_alcance(db, actor, usuario_id)
+    await _sancionable_en_alcance(db, actor, usuario_id)
     usuario = await _bloquear(db, usuario_id)  # RN-109
     if usuario.estado != E.ACTIVO:
         estado = usuario.estado.value
@@ -626,11 +630,15 @@ async def historial_disciplinario(db: AsyncSession, usuario: Usuario) -> Discipl
 
 async def disciplina_en_alcance(db: AsyncSession, actor: Usuario, usuario_id: int) -> Disciplina:
     """``GET /users/{id}/disciplina`` para administradores con jurisdicción."""
-    return await historial_disciplinario(db, await _estudiante_en_alcance(db, actor, usuario_id))
+    return await historial_disciplinario(db, await _sancionable_en_alcance(db, actor, usuario_id))
 
 
 async def _semaforos(
-    db: AsyncSession, ids: Iterable[int], *, sede: SedeEnum | None = None
+    db: AsyncSession,
+    ids: Iterable[int],
+    *,
+    roles: Iterable[RolUsuario] = ROLES_SANCIONABLES,
+    sede: SedeEnum | None = None,
 ) -> dict[int, Semaforo]:
     unicos = sorted(set(ids))
     if not unicos:
@@ -647,7 +655,7 @@ async def _semaforos(
         .scalar_subquery()
     )
     stmt = select(Usuario.id, Usuario.estado, pendientes, vigentes).where(
-        Usuario.id.in_(unicos), Usuario.rol == RolUsuario.ESTUDIANTE
+        Usuario.id.in_(unicos), Usuario.rol.in_(roles)
     )
     if sede is not None:
         stmt = stmt.where(Usuario.sede == sede)
@@ -656,9 +664,10 @@ async def _semaforos(
 
 
 async def semaforos_por_ids(db: AsyncSession, ids: Iterable[int]) -> dict[int, Semaforo]:
-    """Color disciplinario de cada estudiante (RN-107), sin motivos ni cantidades.
+    """Color disciplinario de cada estudiante o docente (RN-107), sin motivos ni cantidades.
 
-    Los ids que no son de estudiantes o no existen se omiten. Una sola consulta.
+    Los ids de otros roles o que no existen se omiten. Una sola consulta. No filtra por quien
+    mira: para mostrárselo a un docente está ``semaforos_en_alcance``.
     """
     return await _semaforos(db, ids)
 
@@ -666,9 +675,13 @@ async def semaforos_por_ids(db: AsyncSession, ids: Iterable[int]) -> dict[int, S
 async def semaforos_en_alcance(
     db: AsyncSession, actor: Usuario, ids: Iterable[int]
 ) -> dict[int, Semaforo]:
-    """``GET /users/disciplina/semaforos``: fuera de la sede del actor se omiten (RN-107, P6)."""
+    """``GET /users/disciplina/semaforos``: fuera de la sede del actor se omiten (RN-107, P6).
+
+    Un docente sólo ve a los estudiantes, no a otros docentes (Q-11).
+    """
     sede = None if actor.rol == RolUsuario.SUPERADMIN else actor.sede
-    return await _semaforos(db, ids, sede=sede)
+    roles = {RolUsuario.ESTUDIANTE} if actor.rol == RolUsuario.DOCENTE else ROLES_SANCIONABLES
+    return await _semaforos(db, ids, roles=roles, sede=sede)
 
 
 # ── Tarea programada (RN-105, §5.5) ──────────────────────────────────────────

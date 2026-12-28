@@ -209,7 +209,7 @@ class SesionCerrada(Base):
 
 
 class Falta(Base):
-    """Falta de un estudiante (USR-09, SPEC-13 §5.2).
+    """Falta de un estudiante o docente (USR-09, SPEC-13 §5.2).
 
     La forman ``sanciones.llamados_por_falta`` llamados (RN-101, sin ``motivo``) o la registra
     un administrador por rotura o pérdida de un equipo (falta directa, con ``motivo``,
@@ -259,7 +259,7 @@ class Falta(Base):
 
 
 class LlamadoAtencion(Base):
-    """Llamado de atención a un estudiante (USR-09, SPEC-13 §5.2).
+    """Llamado de atención a un estudiante o docente (USR-09, SPEC-13 §5.2).
 
     Pendiente mientras no esté anulado ni forme parte de una falta. ``orden_id`` no tiene
     FK: es de ``loans`` y sólo orienta (D-03). Nunca se borra (RN-111).

@@ -141,7 +141,7 @@ class UsuarioDetalle(UsuarioPublico):
         examples=["amarillo"],
         description=(
             "Semáforo de USR-09 (SPEC-13 RN-107). Lo calculan el detalle (`GET /users/{id}`) y "
-            "la suspensión por sanción; `null` para quien no es estudiante."
+            "la suspensión por sanción; `null` para los administradores."
         ),
     )
 
@@ -155,7 +155,7 @@ class UsuarioDirectorio(UsuarioResumen):
     estado_disciplinario: Semaforo | None = Field(
         default=None,
         examples=["verde"],
-        description="Sólo estudiantes; `null` para los demás roles (USR-09).",
+        description="Estudiantes y docentes; `null` para los administradores (USR-09).",
     )
 
 
@@ -368,11 +368,11 @@ class MotivoRequest(BaseModel):
 
     model_config = _INPUT_CONFIG
 
-    motivo: MotivoSancion = Field(..., examples=["Se registró al estudiante equivocado."])
+    motivo: MotivoSancion = Field(..., examples=["Se registró a la persona equivocada."])
 
 
 class LlamadoPropio(BaseModel):
-    """Llamado visto por el propio estudiante: sin datos de quien lo registró (P6)."""
+    """Llamado visto por la propia persona: sin datos de quien lo registró (P6)."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -394,7 +394,7 @@ class LlamadoResponse(LlamadoPropio):
 
 
 class FaltaPropia(BaseModel):
-    """Falta vista por el propio estudiante: sin datos de quien la registró (P6)."""
+    """Falta vista por la propia persona: sin datos de quien la registró (P6)."""
 
     model_config = ConfigDict(from_attributes=True)
 
