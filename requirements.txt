@@ -5,7 +5,6 @@ pydantic-settings
 sqlalchemy[asyncio]>=2.0
 asyncpg
 alembic
-psycopg2-binary
 python-dotenv
 tzdata
 PyJWT>=2.8
