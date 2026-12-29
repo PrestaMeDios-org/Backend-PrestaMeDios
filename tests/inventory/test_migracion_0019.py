@@ -27,7 +27,6 @@ def _cargar():
 
 
 M = _cargar()
-IDS = {id_ for id_, _, _ in M.CATEGORIAS}
 
 
 async def _correr(db, paso: str) -> None:
