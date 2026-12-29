@@ -36,7 +36,6 @@ from app.modules.notifications import service
 from app.modules.notifications.models import Comunicado
 from app.modules.users.models import Usuario
 
-TEMAS = ("rojo", "amarillo", "azul", "verde")
 Tema = Literal["rojo", "amarillo", "azul", "verde"]
 
 MAX_MB = 5
